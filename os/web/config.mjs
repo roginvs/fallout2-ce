@@ -9,6 +9,8 @@
  * @property {string[]} links Author/community links to display.
  * @property {string} filesVersion Version of the served file set, bump to
  *   invalidate the game cache of all clients.
+ * @property {boolean} [hiddenFromMainList] Hide from language lists, including
+ *   "all versions", until saved games are found. Direct links still work.
  * @property {boolean} [keepGameLanguage] When set, the `language=` value
  *   shipped in the game files is not overridden on launch. Used for builds
  *   that keep their own language mapping inside the files (e.g. Foxx Nevada
@@ -158,6 +160,17 @@ export const configuration = {
                 "https://cambragol.github.io/Fallout-Sonora/",
             ],
             filesVersion: "3",
+        },
+        {
+            name: "Fallout: Redwell Demo",
+            folder: "FalloutRedwellDemo",
+            lang: "en",
+            gameType: "redwell",
+            hiddenFromMainList: true,
+            // Data preparation is not implemented yet. Set the ZIP SHA-256
+            // only after it succeeds; see docs/redwell-web-update-plan.md.
+            filesVersion: "",
+            links: ["https://github.com/HogLord69/Fallout-Redwell-Demo"],
         },
     ],
     useGzip: true,

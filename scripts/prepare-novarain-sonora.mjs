@@ -4,7 +4,9 @@ import os from "os";
 import { spawnSync } from "child_process";
 import {
     createSonoraTools,
-} from "./prepare-sonora-common.mjs";
+} from "./internal/lib/prepare-sonora-common.mjs";
+
+// Script layout and updater status: scripts/README.md.
 
 // Release tag: default is the release we are preparing right now, when a new
 // version comes out pass it as the first argument and everything (downloads,

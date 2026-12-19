@@ -18,7 +18,10 @@ for (const { locale, lang, start, other } of VARIANTS) {
         test(`fork P2: language and hash routing (${locale})`, async ({
             page,
         }) => {
-            const games = configuration.games.filter((g) => g.lang === lang);
+            // A fresh browser has no saves that would reveal hidden games.
+            const games = configuration.games.filter(
+                (g) => g.lang === lang && !g.hiddenFromMainList,
+            );
             const firstOfType = games.filter(
                 (g, i) =>
                     games.findIndex((x) => x.gameType === g.gameType) === i,
@@ -54,7 +57,9 @@ for (const { locale, lang, start, other } of VARIANTS) {
             });
 
             // A game hash opens just that game, in the game's language.
-            const foreign = configuration.games.find((g) => g.lang === other);
+            const foreign = configuration.games.find(
+                (g) => g.lang === other && !g.hiddenFromMainList,
+            );
             if (!foreign) throw new Error(`no ${other} game in config.mjs`);
             await page.goto(`/#/${foreign.folder}`);
             await page.reload();

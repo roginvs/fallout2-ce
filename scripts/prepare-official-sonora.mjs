@@ -6,7 +6,9 @@ import {
     NATIVE_IGNORE_RES,
     SMALL_DAT_MAX_BYTES,
     createSonoraTools,
-} from "./prepare-sonora-common.mjs";
+} from "./internal/lib/prepare-sonora-common.mjs";
+
+// Script layout and updater status: scripts/README.md.
 
 // Official Fallout Sonora 1.16b + Dayglow, from the authors' Mail.ru links.
 // The whole build stays on the external SSD. Only the gzipped folder is

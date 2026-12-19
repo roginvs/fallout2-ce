@@ -410,6 +410,7 @@ CMakeUserPresets.json
 .claude
 .mcp.json
 AGENTS.md
+!scripts/AGENTS.md
 CLAUDE.md
 GEMINI.md
 opencode.json

@@ -10,7 +10,8 @@ import { fileURLToPath } from "url";
 // game root exists (drop native binaries, unpack big dats, violence level,
 // index, gzip, hardlinks) lives here.
 
-const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+// Public CLI commands stay in scripts/; this module is internal.
+const SCRIPTS_DIR = fileURLToPath(new URL("../../", import.meta.url));
 
 export const NATIVE_IGNORE_RES = [
     /\.exe$/i,
@@ -370,7 +371,7 @@ export function createSonoraTools(isDryRun) {
         run(
             "node",
             [
-                path.join(SCRIPT_DIR, "make-hardlinks-for-duplicated-files.mjs"),
+                path.join(SCRIPTS_DIR, "make-hardlinks-for-duplicated-files.mjs"),
                 gamesDir,
                 "nodry",
             ],
@@ -385,7 +386,7 @@ export function createSonoraTools(isDryRun) {
         run(
             "node",
             [
-                path.join(SCRIPT_DIR, "validate-index-txt-checksums.mjs"),
+                path.join(SCRIPTS_DIR, "validate-index-txt-checksums.mjs"),
                 gamesDir,
             ],
             { stdio: "inherit" },

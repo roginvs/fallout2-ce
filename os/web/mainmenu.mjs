@@ -1197,13 +1197,17 @@ function renderGameMenu(game, menuDiv, lang, hideWhenNoSaveGames) {
     if (!slotsDiv) {
         throw new Error(`No button!`);
     }
-    renderGameSlots(game.folder, slotsDiv, lang).then((usedSlots) => {
-        if (hideWhenNoSaveGames && usedSlots === 0) {
-            div.style.display = "none";
-        } else {
-            div.style.display = "";
-        }
-    });
+    renderGameSlots(game.folder, slotsDiv, lang)
+        .then((usedSlots) => {
+            if (!hideWhenNoSaveGames || usedSlots > 0) {
+                div.style.display = "";
+            }
+        })
+        .catch((error) => {
+            // Cards start hidden. A failed save lookup must not reveal a
+            // hidden game or turn into an unhandled rejection.
+            console.warn(`Unable to read saves for ${game.folder}`, error);
+        });
 
     const cleanup_link = document.getElementById(`game_cleanup_${game.folder}`);
     if (!cleanup_link) {
@@ -1441,16 +1445,16 @@ ${lang.header}
         : configuration.games
               .filter((game) => game.lang === langKey)
               .map((gameInfo, index, arr) => {
-                  let hideWhenNoSaveGames;
-                  if (showAllStr === "all") {
-                      hideWhenNoSaveGames = false;
-                  } else {
-                      // Keep only first of the game type
-                      hideWhenNoSaveGames =
+                  // Hidden games can reappear with saves, but never displace
+                  // the first public version of their game type.
+                  const hideWhenNoSaveGames =
+                      gameInfo.hiddenFromMainList === true ||
+                      (showAllStr !== "all" &&
                           arr.findIndex(
-                              (x) => x.gameType === gameInfo.gameType,
-                          ) !== index;
-                  }
+                              (x) =>
+                                  !x.hiddenFromMainList &&
+                                  x.gameType === gameInfo.gameType,
+                          ) !== index);
 
                   return {
                       gameInfo,
@@ -1469,7 +1473,9 @@ ${lang.header}
     ];
 
     if (
-        renderingGames.some((x) => x.hideWhenNoSaveGames) ||
+        renderingGames.some(
+            (x) => x.hideWhenNoSaveGames && !x.gameInfo.hiddenFromMainList,
+        ) ||
         isOneGameSelected
     ) {
         appendDiv(`<div class="show_all_games">
