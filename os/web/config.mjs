@@ -162,14 +162,15 @@ export const configuration = {
             filesVersion: "3",
         },
         {
-            name: "Fallout: Redwell Demo",
+            name: "Fallout: Redwell v0.8-demo",
             folder: "FalloutRedwellDemo",
             lang: "en",
             gameType: "redwell",
             hiddenFromMainList: true,
             // ZIP SHA-256, written only after successful server preparation.
             // See scripts/README.md and docs/redwell-web-update-plan.md.
-            filesVersion: "195abf8ba67c3dda1b9649d69c3e453cdeb33050fbee632ec634c3cec8b62b9d",
+            filesVersion:
+                "195abf8ba67c3dda1b9649d69c3e453cdeb33050fbee632ec634c3cec8b62b9d",
             links: ["https://github.com/HogLord69/Fallout-Redwell-Demo"],
         },
     ],

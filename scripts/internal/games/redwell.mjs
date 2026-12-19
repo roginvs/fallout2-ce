@@ -1,5 +1,6 @@
 export default {
     id: "redwell",
+    displayName: "Fallout: Redwell",
     folder: "FalloutRedwellDemo",
     repository: "HogLord69/Fallout-Redwell-Demo",
     assetPattern: /^Fallout-Redwell-Demo-.*\.zip$/i,

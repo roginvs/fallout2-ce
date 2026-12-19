@@ -21,22 +21,53 @@ export const runtime = {
 };
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 
-export function versionField(text, folder = redwell.folder) {
+function configField(text, property, folder = redwell.folder) {
     const escaped = folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const pattern = new RegExp(
-        `(folder:\\s*["']${escaped}["'][^{}]*?filesVersion:\\s*)(["'])([^"']*)(\\2)`,
-        "g",
-    );
-    const matches = [...text.matchAll(pattern)];
-    if (matches.length !== 1)
-        throw new Error("Expected exactly one Redwell filesVersion field");
-    const match = matches[0];
-    const start = match.index + match[1].length + 1;
+    const entries = [
+        ...text.matchAll(
+            new RegExp(
+                `\\{[^{}]*\\bfolder:\\s*["']${escaped}["'][^{}]*\\}`,
+                "g",
+            ),
+        ),
+    ];
+    if (entries.length !== 1)
+        throw new Error("Expected exactly one Redwell config entry");
+    const entry = entries[0];
+    const fields = [
+        ...entry[0].matchAll(
+            new RegExp(`(\\b${property}:\\s*)(["'])([^"']*)(\\2)`, "g"),
+        ),
+    ];
+    if (fields.length !== 1)
+        throw new Error(`Expected exactly one Redwell ${property} field`);
+    const field = fields[0];
+    const start = entry.index + field.index + field[1].length + 1;
     return {
-        value: match[3],
-        replace: (hash) =>
-            text.slice(0, start) + hash + text.slice(start + match[3].length),
+        value: field[3],
+        replace: (value) =>
+            text.slice(0, start) + value + text.slice(start + field[3].length),
     };
+}
+
+export function versionField(text, folder = redwell.folder) {
+    return configField(text, "filesVersion", folder);
+}
+
+export function releaseDisplayName(tag) {
+    // The title is rendered as HTML by the menu; accept version characters only.
+    if (typeof tag !== "string" || !/^[0-9a-z._+ /-]+$/i.test(tag)) {
+        throw new Error("Unsupported release version tag");
+    }
+    return `${redwell.displayName} ${tag}`;
+}
+
+export function releaseConfig(text, release) {
+    if (!/^[a-f0-9]{64}$/.test(release.sha256))
+        throw new Error("Invalid release SHA-256");
+    const title = releaseDisplayName(release.tag);
+    const versioned = versionField(text).replace(release.sha256);
+    return configField(versioned, "name").replace(title);
 }
 
 export async function releaseMetadata(tag) {
@@ -182,6 +213,84 @@ export function printStats(result) {
     console.log(`RESULT ${JSON.stringify(result)}`);
 }
 
+async function updateLocalConfig(options, release, initial) {
+    const current = await fs.readFile(config, "utf8");
+    const currentVersion = versionField(current);
+    if (
+        currentVersion.value !== versionField(initial).value ||
+        configField(current, "name").value !==
+            configField(initial, "name").value
+    )
+        throw new Error(
+            "Local Redwell name/filesVersion changed during update; not overwriting them",
+        );
+    await fs.writeFile(config, releaseConfig(current, release));
+    console.log(
+        `Updated ${config} → ${redwell.folder}.name = ${releaseDisplayName(release.tag)}, filesVersion = ${release.sha256}. Browser saves are retained; older saves may be incompatible with this demo.`,
+    );
+    if (options["prepare-only"]) {
+        console.log(
+            "Prepare-only: review the local config; commit, push and deploy remain manual.",
+        );
+        return;
+    }
+    const rl = createInterface({
+        input: process.stdin,
+        output: process.stdout,
+    });
+    let answer;
+    try {
+        answer = await rl.question(
+            "Commit game name/filesVersion, push and deploy debug + beta + production with manual-deploy.sh? [y/N] ",
+        );
+    } finally {
+        rl.close();
+    }
+    if (!/^y(?:es)?$/i.test(answer.trim())) return;
+    const status = await child("git", ["status", "--porcelain"], {
+        capture: true,
+    }).done;
+    if (
+        status
+            .split("\n")
+            .filter(Boolean)
+            .some((line) => line !== " M os/web/config.mjs")
+    )
+        throw new Error(
+            "Automatic commit requires only an unstaged config change; review other changes and publish manually",
+        );
+    // Only the Redwell name and filesVersion may enter the automatic commit.
+    // Refuse to include unrelated config edits in the automatic commit.
+    const head = await child("git", ["show", "HEAD:os/web/config.mjs"], {
+        capture: true,
+    }).done;
+    if (releaseConfig(head, release) !== (await fs.readFile(config, "utf8")))
+        throw new Error(
+            "Config contains changes besides Redwell name/filesVersion; commit and deploy manually",
+        );
+    if (status.trim()) {
+        await child("git", ["add", "--", "os/web/config.mjs"]).done;
+        await child("git", [
+            "commit",
+            "-m",
+            `Update Redwell demo to ${release.tag}`,
+        ]).done;
+        await child("git", ["push"]).done;
+    } else
+        console.log(
+            "Game name/filesVersion are already committed; no new commit/push needed",
+        );
+    await child(path.join(repo, "manual-deploy.sh"), [
+        "--non-interactive",
+        "--targets",
+        "debug,beta,production",
+        "--checks",
+        "skip",
+        "--server",
+        options.server,
+    ]).done;
+}
+
 export async function main(argv = process.argv.slice(2)) {
     const options = {
         server: "root@fallout-nevada.ru",
@@ -198,7 +307,7 @@ export async function main(argv = process.argv.slice(2)) {
                 argv[++i];
         } else if (arg === "--help" || arg === "-h") {
             console.log(
-                "update-redwell.sh [--prepare-only | --check] [--release TAG] [--server SSH_DEST] [--games-dir ABS_PATH]\nDefault: prepare files and filesVersion, then ask once to commit, push and run the shared deploy for all environments.\n--prepare-only: prepare and update local config, never commit/push/deploy. --check: release metadata only, no SSH/writes.\nNo --force: change Redwell filesVersion in os/web/config.mjs to reprocess. See scripts/README.md.",
+                "update-redwell.sh [--prepare-only | --check] [--release TAG] [--server SSH_DEST] [--games-dir ABS_PATH]\nDefault: prepare files, update game name/filesVersion, then ask once to commit, push and run the shared deploy for all environments.\n--prepare-only: prepare and update local config, never commit/push/deploy. --check: release metadata only, no SSH/writes.\nNo --force: change Redwell filesVersion in os/web/config.mjs to reprocess. See scripts/README.md.",
             );
             return;
         } else throw new Error(`Unknown option: ${arg}`);
@@ -217,10 +326,22 @@ export async function main(argv = process.argv.slice(2)) {
     const initial = await fs.readFile(config, "utf8");
     const version = versionField(initial);
     const release = await releaseMetadata(options.release);
+    const expectedName = releaseDisplayName(release.tag);
     console.log(
         `${release.tag}: ${release.name} (${release.size} bytes), SHA-256 ${release.sha256}`,
     );
     if (version.value === release.sha256) {
+        if (configField(initial, "name").value !== expectedName) {
+            console.log(
+                `Hash matches ${config} → ${redwell.folder}.filesVersion; only the display name needs updating. No SSH or game download.`,
+            );
+            if (options.check)
+                console.log(
+                    `Expected name: ${releaseDisplayName(release.tag)}. No changes.`,
+                );
+            else await updateLocalConfig(options, release, initial);
+            return;
+        }
         console.log(
             `Hash matches ${config} → ${redwell.folder}.filesVersion. Exiting before SSH, no changes.\nTo reprocess, replace this field with any different string and run again.`,
         );
@@ -307,79 +428,7 @@ export async function main(argv = process.argv.slice(2)) {
     )
         throw new Error("Invalid server result; config unchanged");
     printStats(result);
-    const current = await fs.readFile(config, "utf8");
-    const currentVersion = versionField(current);
-    if (currentVersion.value !== version.value)
-        throw new Error(
-            "Local filesVersion changed during update; not overwriting it",
-        );
-    await fs.writeFile(config, currentVersion.replace(release.sha256));
-    console.log(
-        `Updated ${config} → ${redwell.folder}.filesVersion. Browser saves are retained; older saves may be incompatible with this demo.`,
-    );
-    if (options["prepare-only"]) {
-        console.log(
-            "Prepare-only: review the local config; commit, push and deploy remain manual.",
-        );
-        return;
-    }
-    const rl = createInterface({
-        input: process.stdin,
-        output: process.stdout,
-    });
-    let answer;
-    try {
-        answer = await rl.question(
-            "Commit filesVersion, push and deploy debug + beta + production with manual-deploy.sh? [y/N] ",
-        );
-    } finally {
-        rl.close();
-    }
-    if (!/^y(?:es)?$/i.test(answer.trim())) return;
-    const status = await child("git", ["status", "--porcelain"], {
-        capture: true,
-    }).done;
-    if (
-        status
-            .split("\n")
-            .filter(Boolean)
-            .some((line) => line !== " M os/web/config.mjs")
-    )
-        throw new Error(
-            "Automatic commit requires only an unstaged config change; review other changes and publish manually",
-        );
-    // Refuse to include unrelated config edits in the automatic commit.
-    const head = await child("git", ["show", "HEAD:os/web/config.mjs"], {
-        capture: true,
-    }).done;
-    if (
-        versionField(head).replace(release.sha256) !==
-        (await fs.readFile(config, "utf8"))
-    )
-        throw new Error(
-            "Config contains changes besides filesVersion; commit and deploy manually",
-        );
-    if (status.trim()) {
-        await child("git", ["add", "--", "os/web/config.mjs"]).done;
-        await child("git", [
-            "commit",
-            "-m",
-            `Update Redwell demo files to ${release.tag}`,
-        ]).done;
-        await child("git", ["push"]).done;
-    } else
-        console.log(
-            "filesVersion is already committed; no new commit/push needed",
-        );
-    await child(path.join(repo, "manual-deploy.sh"), [
-        "--non-interactive",
-        "--targets",
-        "debug,beta,production",
-        "--checks",
-        "skip",
-        "--server",
-        options.server,
-    ]).done;
+    await updateLocalConfig(options, release, initial);
 }
 
 if (

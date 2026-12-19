@@ -11,7 +11,12 @@ import { FileSource } from "../lib/archive-source.mjs";
 import { openDat } from "../lib/fallout-dat.mjs";
 import { hashStream, copyStream } from "../lib/update-streams.mjs";
 import { prepareGame } from "../server/prepare-game.mjs";
-import { versionField, bootstrapScript } from "../update-game.mjs";
+import {
+    versionField,
+    bootstrapScript,
+    releaseConfig,
+    releaseDisplayName,
+} from "../update-game.mjs";
 import redwell from "../games/redwell.mjs";
 
 const sha = (data) => createHash("sha256").update(data).digest("hex");
@@ -381,5 +386,67 @@ test("missing version field cannot accidentally select the next game", () => {
         versionField(
             '{ folder: "FalloutRedwellDemo", lang: "en" }, { folder: "Other", filesVersion: "1" }',
         ),
+    );
+});
+
+test("release title preserves the exact tag, including case and suffixes", () => {
+    assert.equal(releaseDisplayName("v0.8-demo"), "Fallout: Redwell v0.8-demo");
+    assert.equal(
+        releaseDisplayName("v0.9-rc.2-demo"),
+        "Fallout: Redwell v0.9-rc.2-demo",
+    );
+    assert.equal(releaseDisplayName("1.0"), "Fallout: Redwell 1.0");
+    assert.equal(releaseDisplayName("V08 Demo"), "Fallout: Redwell V08 Demo");
+    for (const tag of ["", "v0.9<script>", 'v0.9"', "v0.9\n"]) {
+        assert.throws(() => releaseDisplayName(tag));
+    }
+});
+
+test("release update changes only the selected game's name and filesVersion", async () => {
+    const original = await fs.readFile(
+        new URL("../../../os/web/config.mjs", import.meta.url),
+        "utf8",
+    );
+    const release = { tag: "v0.9-demo", sha256: "b".repeat(64) };
+    const updated = releaseConfig(original, release);
+    const before = (
+        await import("data:text/javascript," + encodeURIComponent(original))
+    ).configuration;
+    const after = (
+        await import("data:text/javascript," + encodeURIComponent(updated))
+    ).configuration;
+    const game = after.games.find((g) => g.folder === redwell.folder);
+    assert.equal(game.name, "Fallout: Redwell v0.9-demo");
+    assert.equal(game.filesVersion, release.sha256);
+    assert.deepEqual(after, {
+        ...before,
+        games: before.games.map((g) =>
+            g.folder === redwell.folder
+                ? { ...g, name: game.name, filesVersion: release.sha256 }
+                : g,
+        ),
+    });
+    assert.equal(releaseConfig(updated, release), updated);
+    const unrelated = updated.replace(
+        'folder: "FalloutNevadaFoxx070925"',
+        'folder: "OtherFolder"',
+    );
+    assert.notEqual(releaseConfig(original, release), unrelated);
+});
+
+test("a matching archive can update only the display name; missing/duplicate fields fail safely", () => {
+    const hash = "c".repeat(64);
+    const original = `{ name: "Fallout: Redwell Demo", folder: "FalloutRedwellDemo", filesVersion: "${hash}" }`;
+    const release = { tag: "v0.8-demo", sha256: hash };
+    assert.equal(
+        releaseConfig(original, release),
+        original.replace('Redwell Demo"', 'Redwell v0.8-demo"'),
+    );
+    assert.throws(() =>
+        releaseConfig(original.replace("name:", "other:"), release),
+    );
+    assert.throws(() => releaseConfig(original + original, release));
+    assert.throws(() =>
+        releaseConfig(original, { ...release, sha256: 'bad"' }),
     );
 });
