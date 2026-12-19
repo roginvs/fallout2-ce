@@ -1,0 +1,14 @@
+{
+    "name": "fallout-game-updater",
+    "private": true,
+    "type": "module",
+    "engines": {
+        "node": ">=24"
+    },
+    "dependencies": {
+        "yauzl": "3.4.0"
+    },
+    "scripts": {
+        "test": "node --test --test-isolation=none tests/*.test.mjs"
+    }
+}
