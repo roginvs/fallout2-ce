@@ -173,6 +173,16 @@ export const configuration = {
                 "195abf8ba67c3dda1b9649d69c3e453cdeb33050fbee632ec634c3cec8b62b9d",
             links: ["https://github.com/HogLord69/Fallout-Redwell-Demo"],
         },
+        {
+            name: "Fallout: Redwell v0.8-demo (RU)",
+            folder: "FalloutRedwellDemoRus",
+            lang: "ru",
+            gameType: "redwell",
+            hiddenFromMainList: true,
+            filesVersion:
+                "aa02aacc2a47d8baa8eff9f4a852c7a9d607d5c889307624494c7ef2b2c48cd1",
+            links: ["https://github.com/HogLord69/Fallout-Redwell-Demo"],
+        },
     ],
     useGzip: true,
 };
