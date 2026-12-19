@@ -38,7 +38,10 @@ export function registerServiceWorker() {
                 navigator.serviceWorker.addEventListener("message", (event) => {
                     try {
                         const data = JSON.parse(event.data);
-                        if (data.type === "version") {
+                        if (data.type === "debug-log") {
+                            // Captured by debugLogs.mjs in debug builds.
+                            return;
+                        } else if (data.type === "version") {
                             console.info(
                                 `Service worker reported version=${data.version}`,
                             );

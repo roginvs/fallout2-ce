@@ -11,6 +11,29 @@ var clients;
 // CMake passes the build configuration; Debug keeps DWARF in the main WASM.
 const DEBUG_BUILD = Number("@WEB_DEBUG_BUILD@") === 1;
 
+if (DEBUG_BUILD) {
+    for (const level of ["log", "debug", "info", "warn", "error"]) {
+        const output = /** @type {any} */ (console);
+        const original = output[level];
+        /** @param {...any} args */
+        output[level] = (...args) => {
+            original.apply(console, args);
+            // Workers have their own console. Forward text to the page's log.
+            const data = JSON.stringify({
+                type: "debug-log",
+                level,
+                message: args.map(String).join(" "),
+            });
+            clients
+                .matchAll({ type: "window", includeUncontrolled: true })
+                .then((windows) => {
+                    for (const client of windows) client.postMessage(data);
+                })
+                .catch(() => {});
+        };
+    }
+}
+
 const CACHE_FILES = [
     // No need to add "custom.js"
 
@@ -18,6 +41,7 @@ const CACHE_FILES = [
     "index.css",
     "mainmenu.css",
     "buildinfo.mjs",
+    "debugLogs.mjs",
     "asyncfetchfs.mjs",
     "config.mjs",
     "fetchArrayBufProgress.mjs",

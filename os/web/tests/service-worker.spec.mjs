@@ -14,6 +14,7 @@ const test = base.extend({
     engine: async ({}, use) => {
         const state = {
             version: A,
+            debug: false,
             fail: "",
             requests: [],
             holdNext: "",
@@ -28,7 +29,10 @@ const test = base.extend({
                 response.end(
                     template
                         .replaceAll("@WEB_ASSET_VERSION@", state.version)
-                        .replaceAll("@WEB_DEBUG_BUILD@", "0"),
+                        .replaceAll(
+                            "@WEB_DEBUG_BUILD@",
+                            state.debug ? "1" : "0",
+                        ),
                 );
             } else if (state.holdNext && path.endsWith(state.holdNext)) {
                 state.holdNext = "";
@@ -83,6 +87,55 @@ async function controlled(page) {
 const cachedFetch = (page, path) =>
     page.evaluate(async (path) => (await fetch(path)).text(), path);
 const keys = (page) => page.evaluate(() => caches.keys());
+
+for (const debug of [false, true]) {
+    test(`service worker forwards console messages only in debug (debug=${debug})`, async ({
+        page,
+        engine,
+    }) => {
+        engine.state.debug = debug;
+        await page.goto(`${engine.origin}/`);
+        await install(page);
+        await controlled(page);
+        await page.evaluate(() => {
+            window.workerMessages = [];
+            navigator.serviceWorker.addEventListener("message", (event) => {
+                window.workerMessages.push(JSON.parse(event.data));
+            });
+            navigator.serviceWorker.controller.postMessage(
+                '{"type":"versionrequest"}',
+            );
+        });
+        await expect
+            .poll(() =>
+                page.evaluate(() =>
+                    window.workerMessages.some((m) => m.type === "version"),
+                ),
+            )
+            .toBe(true);
+        if (debug) {
+            await expect
+                .poll(() =>
+                    page.evaluate(() =>
+                        window.workerMessages.some(
+                            (m) =>
+                                m.type === "debug-log" &&
+                                m.message.includes(
+                                    "Service worker replying with version=",
+                                ),
+                        ),
+                    ),
+                )
+                .toBe(true);
+        } else {
+            expect(
+                await page.evaluate(() =>
+                    window.workerMessages.filter((m) => m.type === "debug-log"),
+                ),
+            ).toEqual([]);
+        }
+    });
+}
 
 test("failed update preserves the active cache; successful update activates immediately", async ({
     page,

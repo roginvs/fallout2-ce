@@ -149,6 +149,16 @@ http://localhost:8080/?scan-unimplemented=1&window=1&mouse_lock=0#/FalloutOfNeva
 
 ## Notes
 
+Debug builds show a small **Скопировать логи** button in the top-right corner,
+including in fullscreen. It captures the application's console messages and
+uncaught JavaScript/resource errors from startup, and includes the engine's
+current `debug.log` when exported. Up to 1 MiB of UTF-8 text is copied to the
+clipboard; larger logs, or clipboard failures, download a `.log` file instead.
+Logs stay in memory for the current page session, survive closing DevTools,
+and are lost on page reload or a tab crash. Browser-internal DevTools messages
+(such as network/CORS diagnostics) are not exposed to page JavaScript. Release
+builds do not collect logs or show the button.
+
 I had an issue with some hosting due to incorrect permissions on game data. Solved via:
 
 ```

@@ -1,3 +1,4 @@
+import "./debugLogs.mjs";
 import {
     addBackquoteAsEscape,
     addPointerLockWorkaround,
@@ -24,6 +25,13 @@ window.addEventListener("unhandledrejection", (err) => {
         `Reason is: ${err.reason?.name}: ${err.reason?.message} ${err.reason?.stack}`,
     );
 });
+
+// Load site integrations after debug capture is installed, before the engine.
+const customScript = document.createElement("script");
+customScript.src = "./custom.js";
+customScript.async = true;
+customScript.crossOrigin = "anonymous";
+document.head.append(customScript);
 
 await loadEmscripten();
 
