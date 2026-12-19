@@ -26,12 +26,14 @@
 #include "interface.h"
 #include "item.h"
 #include "kb.h"
+#include "map.h"
 #include "map_edge.h"
 #include "mouse.h"
 #include "object.h"
 #include "party_member.h"
 #include "proto.h"
 #include "proto_instance.h"
+#include "scheduler.h"
 #include "settings.h"
 #include "skill.h"
 #include "skilldex.h"
@@ -1280,8 +1282,6 @@ void _gmouse_handle_event(int mouseX, int mouseY, MouseButtonEvent mouseEvent)
                     int newMouseY = mouseY;
                     int actionIndex = 0;
                     while ((mouseGetEvent() & MouseButtonEvent::LeftButtonUp) == MouseButtonEvent::None) {
-                        sharedFpsLimiter.mark();
-
                         inputGetInput();
 
                         if (_game_user_wants_to_quit != GAME_QUIT_REQUEST_NONE) {
@@ -1307,8 +1307,7 @@ void _gmouse_handle_event(int mouseX, int mouseY, MouseButtonEvent mouseEvent)
                             newMouseY = updatedMouseY;
                         }
 
-                        renderPresent();
-                        sharedFpsLimiter.throttle();
+                        scheduler.finishUpdate();
                     }
 
                     isoEnable();
@@ -2883,7 +2882,7 @@ static void customMouseModeFrmsInit()
 void gameMouseRefreshImmediately()
 {
     gameMouseRefresh();
-    renderPresent();
+    scheduler.presentNow();
 }
 
 Object* gmouse_get_outlined_object()

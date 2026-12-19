@@ -1,17 +1,15 @@
 #include "dbox.h"
 
+#include <algorithm>
 #include <functional>
 #include <stdio.h>
 #include <string>
 #include <string_view>
 
-#include <algorithm>
-
 #include "art.h"
 #include "character_editor.h"
 #include "color.h"
 #include "debug.h"
-#include "delay.h"
 #include "draw.h"
 #include "game.h"
 #include "game_sound.h"
@@ -21,6 +19,7 @@
 #include "message.h"
 #include "mouse.h"
 #include "platform_compat.h"
+#include "scheduler.h"
 #include "svga.h"
 #include "text_font.h"
 #include "window_manager.h"
@@ -32,6 +31,10 @@ static void fileDialogRenderFileList(unsigned char* buffer, char** fileList, int
 
 namespace {
     namespace dbox {
+        // Original blinking frequency: 3 frames (24 FPS) = 125 ms
+        constexpr unsigned int baseFrameMs = 1000 / 24;
+        constexpr unsigned int blinkIntervalMs = baseFrameMs * 3;
+
         namespace btnId {
             constexpr int done = 500;
             constexpr int cancel = 501;
@@ -86,6 +89,34 @@ namespace {
                 blitBufferToBufferTrans(frm.getData(), frm.getWidth(), frm.getHeight(), frm.getWidth(), buffer + offset, width);
             }
         } // namespace input
+
+        namespace descriptionInput {
+            constexpr size_t dialogFrmCount = 3;
+
+            constexpr InterfaceFrameId kDialogFrmIds[dialogFrmCount] = {
+                InterfaceFrameId::LoadSaveBox,
+                InterfaceFrameId::LittleRedButtonUp,
+                InterfaceFrameId::LittleRedButtonDown
+            };
+
+            constexpr Point titlePos { 0, 7 };
+            constexpr Point doneLabelPos { 56, 57 };
+            constexpr Point cancelLabelPos { 181, 57 };
+            constexpr Point doneButtonPos { 34, 58 };
+            constexpr Point cancelButtonPos { 160, 58 };
+            constexpr Point inputPos { 24, 35 };
+
+            struct DialogFrms {
+                FrmImage background, buttonUp, buttonDown;
+            };
+
+            bool loadImages(DialogFrms& images)
+            {
+                return images.background.lock(kDialogFrmIds[0])
+                    && images.buttonUp.lock(kDialogFrmIds[1])
+                    && images.buttonDown.lock(kDialogFrmIds[2]);
+            }
+        } // namespace descriptionInput
 
         namespace file {
             constexpr size_t dialogFrmCount = 7;
@@ -227,18 +258,29 @@ namespace {
             void handleScrolling(int windowId, unsigned char* windowBuffer, char** fileList,
                 int scrollDirection, ScrollState& s, unsigned int tick, int& rc, std::function<void()> onStep = nullptr)
             {
+                static unsigned int lastDoubleClickCheck = getTicks();
+
                 if (scrollDirection != scrollDirection::none) {
                     unsigned int scrollDelay = 4;
                     s.doubleClickSelectedFileIndex = -2;
 
-                    while (1) {
-                        unsigned int scrollTick = getTicks();
-                        s.scrollCounter += 1;
+                    unsigned int scrollStartTime = getTicks();
+                    unsigned int lastStepTime = scrollStartTime;
+                    bool firstStepDone = false;
 
-                        if ((!s.isScrolling && s.scrollCounter == 1) || (s.isScrolling && s.scrollCounter > 14.4)) {
+                    while (1) {
+                        unsigned int now = getTicks();
+
+                        // 14.4 ticks(24 fps) = 600 ms
+                        bool isAutoScrolling = (now - scrollStartTime) > 600;
+                        unsigned int stepIntervalMs = isAutoScrolling ? (1000 / scrollDelay) : baseFrameMs;
+
+                        if (!firstStepDone || (isAutoScrolling && (now - lastStepTime) >= stepIntervalMs)) {
+                            firstStepDone = true;
+                            lastStepTime = now;
                             s.isScrolling = true;
 
-                            if (s.scrollCounter > 14.4) {
+                            if (isAutoScrolling) {
                                 scrollDelay += 1;
                                 if (scrollDelay > 24) scrollDelay = 24;
                             }
@@ -270,9 +312,6 @@ namespace {
 
                         if (onStep) onStep();
 
-                        unsigned int delay = (s.scrollCounter > 14.4) ? 1000 / scrollDelay : 1000 / 24;
-                        delay_ms(delay - (getTicks() - scrollTick));
-
                         if (_game_user_wants_to_quit != GAME_QUIT_REQUEST_NONE) {
                             rc = 1;
                             break;
@@ -281,20 +320,16 @@ namespace {
                         int keyCode = inputGetInput();
                         if (keyCode == btnId::scrollUp || keyCode == btnId::scrollDown) break;
 
-                        renderPresent();
+                        scheduler.finishUpdate();
                     }
                 } else {
-                    windowRefresh(windowId);
-
                     if (onStep) onStep();
 
-                    s.doubleClickTimer--;
-                    if (s.doubleClickTimer == 0) {
-                        s.doubleClickTimer = doubleClickDelay;
+                    unsigned int doubleClickTimeoutMs = static_cast<unsigned int>(doubleClickDelay) * baseFrameMs;
+                    if (tick - lastDoubleClickCheck >= doubleClickTimeoutMs) {
+                        lastDoubleClickCheck = tick;
                         s.doubleClickSelectedFileIndex = -2;
                     }
-
-                    delay_ms(1000 / 24 - (getTicks() - tick));
                 }
             }
 
@@ -358,27 +393,14 @@ namespace {
         } // namespace file
 
         namespace alert {
-            typedef enum DialogType {
-                DIALOG_TYPE_MEDIUM,
-                DIALOG_TYPE_LARGE,
-                DIALOG_TYPE_COUNT,
-            } DialogType;
-
-            // 0x5108C8 dbox
-            constexpr InterfaceFrmId kDialogBoxBackgroundFrmIds[DIALOG_TYPE_COUNT] = {
-                InterfaceFrameId::MediumDialog,
-                InterfaceFrameId::LargeDialog,
-            };
 
             struct DialogConfig {
                 InterfaceFrmId backgroundFrameId;
                 int x, y, doneX, doneY, lines;
             };
 
-            constexpr DialogConfig kDialogConfigs[DIALOG_TYPE_COUNT] = {
-                { InterfaceFrameId::MediumDialog, 29, 23, 51, 81, 5 },
-                { InterfaceFrameId::LargeDialog, 29, 27, 37, 98, 6 }
-            };
+            constexpr DialogConfig kMediumDialogConfig = { InterfaceFrameId::MediumDialog, 29, 23, 51, 81, 5 };
+            constexpr DialogConfig kLargeDialogConfig = { InterfaceFrameId::LargeDialog, 29, 27, 37, 98, 6 };
 
             struct DialogFrms {
                 FrmImage done;
@@ -396,20 +418,30 @@ namespace {
     } // namespace dbox
 } // namespace
 
-// CE: extracted from character_editor.cc
-// TODO: see if it could be used for `showSaveFileDialog`
-static int _get_input_str(int win, int cancelKeyCode, std::string& text, int maxLength, int x, int y, ColorWithFlags textColor, Color backgroundColor, int flags)
+int runTextInput(int win, std::string& text, int maxLength, int x, int y,
+    ColorWithFlags textColor, Color backgroundColor, int flags,
+    const TextInputOptions& options)
 {
     int cursorWidth = fontGetStringWidth("_") - 4;
     int windowWidth = windowGetWidth(win);
     int lineHeight = fontGetLineHeight();
     unsigned char* windowBuffer = windowGetBuffer(win);
 
-    if (maxLength > 255) maxLength = 255;
+    if (maxLength > 255) {
+        maxLength = 255;
+    }
 
     std::string copy = text + " ";
-
     int lastDrawnWidth = fontGetStringWidth(copy.c_str());
+
+    unsigned int lastBlinkTime = getTicks();
+    bool blink = false;
+
+    auto drawCursor = [&](bool visible) {
+        Color color = visible ? static_cast<Color>(textColor & COLOR_LAST) : backgroundColor;
+        int currentTextWidth = fontGetStringWidth(copy.c_str());
+        bufferFill(windowBuffer + windowWidth * y + x + currentTextWidth - cursorWidth, cursorWidth, lineHeight - 2, windowWidth, color);
+    };
 
     auto redrawText = [&]() {
         int newWidth = fontGetStringWidth(copy.c_str());
@@ -417,72 +449,84 @@ static int _get_input_str(int win, int cancelKeyCode, std::string& text, int max
 
         bufferFill(windowBuffer + windowWidth * y + x, clearWidth, lineHeight, windowWidth, backgroundColor);
         fontDrawText(windowBuffer + windowWidth * y + x, copy.c_str(), windowWidth, windowWidth, textColor);
+
+        drawCursor(blink);
         windowRefresh(win);
 
         lastDrawnWidth = newWidth;
     };
+
     redrawText();
+    scheduler.presentNow();
 
     beginTextInput();
 
-    int blinkingCounter = 3;
-    bool blink = false;
+    int keyPressCount = 0;
     int rc = 1;
 
     while (rc == 1) {
-        sharedFpsLimiter.mark();
-        unsigned int frameTime = getTicks();
-
         int keyCode = inputGetInput();
-        if (keyCode == cancelKeyCode) {
+        if (keyCode != -1 && (keyCode & 0x80000000) == 0) {
+            keyPressCount++;
+        }
+
+        if (options.doneKeyCode != -1 && keyCode == options.doneKeyCode) {
             rc = 0;
         } else if (keyCode == KEY_RETURN) {
-            soundPlayFile("ib1p1xx1");
+            if (options.playReturnSound) {
+                soundPlayFile("ib1p1xx1");
+            }
             rc = 0;
+        } else if (options.cancelKeyCode != -1 && keyCode == options.cancelKeyCode) {
+            rc = options.cancelReturnCode;
         } else if (keyCode == KEY_ESCAPE || _game_user_wants_to_quit != GAME_QUIT_REQUEST_NONE) {
             rc = -1;
         } else {
-            // BACKSPACE / DELETE
             if ((keyCode == KEY_DELETE || keyCode == KEY_BACKSPACE) && !text.empty()) {
-                text.pop_back();
-                copy = text + " ";
-                redrawText();
-            }
-            // Input
-            else if ((keyCode >= KEY_FIRST_INPUT_CHARACTER && keyCode <= KEY_LAST_INPUT_CHARACTER) && text.size() < static_cast<size_t>(maxLength)) {
-                if ((flags & 0x01) != 0 && !_isdoschar(keyCode)) {
-                    continue;
+                if (options.clearOnFirstBackspace && keyPressCount == 1) {
+                    text.clear();
+                } else {
+                    text.pop_back();
                 }
-
-                text.push_back(static_cast<char>(keyCode & 0xFF));
                 copy = text + " ";
                 redrawText();
+            } else if ((keyCode >= KEY_FIRST_INPUT_CHARACTER && keyCode <= KEY_LAST_INPUT_CHARACTER) && text.size() < static_cast<size_t>(maxLength)) {
+                if ((flags & 0x01) == 0 || _isdoschar(keyCode)) {
+                    text.push_back(static_cast<char>(keyCode & 0xFF));
+                    copy = text + " ";
+                    redrawText();
+                }
             }
         }
 
-        blinkingCounter -= 1;
-        if (blinkingCounter == 0) {
-            blinkingCounter = 3;
-
-            Color color = blink ? backgroundColor : static_cast<Color>(textColor & COLOR_LAST);
+        unsigned int now = getTicks();
+        if (now - lastBlinkTime >= dbox::blinkIntervalMs) {
+            lastBlinkTime = now;
             blink = !blink;
-
-            int currentTextWidth = fontGetStringWidth(copy.c_str());
-            bufferFill(windowBuffer + windowWidth * y + x + currentTextWidth - cursorWidth, cursorWidth, lineHeight - 2, windowWidth, color);
+            drawCursor(blink);
+            windowRefresh(win);
         }
 
-        windowRefresh(win);
-
-        delay_ms(1000 / 24 - (getTicks() - frameTime));
-
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     endTextInput();
     return rc;
 }
 
+// TODO: see if it could be used for `showSaveFileDialog`
+static int _get_input_str(int win, int cancelKeyCode, std::string& text, int maxLength, int x, int y, ColorWithFlags textColor, Color backgroundColor, int flags)
+{
+    TextInputOptions options;
+    options.cancelKeyCode = cancelKeyCode;
+    options.cancelReturnCode = 0;
+    options.playReturnSound = true;
+    options.clearOnFirstBackspace = false;
+
+    return runTextInput(win, text, maxLength, x, y, textColor, backgroundColor, flags, options);
+}
+
+// CE: extracted from character_editor.cc
 const char* showInputDialog(const char* currentInput, int windowX, int windowY, const char* doneText, WindowFlags flags)
 {
     using namespace fallout::dbox;
@@ -531,8 +575,86 @@ const char* showInputDialog(const char* currentInput, int x, int y, const char* 
     return showInputDialog(currentInput, x, y, doneText, WINDOW_MODAL | WINDOW_DONT_MOVE_TOP);
 }
 
+// CE: extracted from loadsave.cc
+const char* showDescriptionInputDialog(const char* title, const char* currentInput, int maxLength,
+    int windowX, int windowY, const char* doneText, const char* cancelText, WindowFlags flags)
+{
+    using namespace fallout::dbox;
+
+    ScopedFont mainFontGuard(101);
+    static std::string result;
+
+    descriptionInput::DialogFrms frms;
+    if (!descriptionInput::loadImages(frms)) return nullptr;
+
+    int windowWidth = frms.background.getWidth();
+    int windowHeight = frms.background.getHeight();
+
+    UniqueWindow window(windowCreate(windowX, windowY, windowWidth, windowHeight, static_cast<ColorWithFlags>(256), flags));
+    if (window.get() == -1) return nullptr;
+
+    unsigned char* windowBuf = windowGetBuffer(window.get());
+    memcpy(windowBuf, frms.background.getData(), static_cast<size_t>(windowWidth) * windowHeight);
+
+    {
+        ScopedFont labelFontGuard(103);
+
+        if (doneText != nullptr) {
+            fontDrawText(windowBuf + windowWidth * descriptionInput::doneLabelPos.y + descriptionInput::doneLabelPos.x,
+                doneText, windowWidth, windowWidth, COLOR_DARK_YELLOW);
+        }
+
+        if (cancelText != nullptr) {
+            fontDrawText(windowBuf + windowWidth * descriptionInput::cancelLabelPos.y + descriptionInput::cancelLabelPos.x,
+                cancelText, windowWidth, windowWidth, COLOR_DARK_YELLOW);
+        }
+
+        if (title != nullptr) {
+            int titleWidth = fontGetStringWidth(title);
+            int titleX = (windowWidth - titleWidth) / 2;
+            fontDrawText(windowBuf + windowWidth * descriptionInput::titlePos.y + titleX,
+                title, windowWidth, windowWidth, COLOR_DARK_YELLOW);
+        }
+    }
+
+    dbox::createRedButton(window.get(), descriptionInput::doneButtonPos, btnId::done, frms.buttonUp, frms.buttonDown);
+    dbox::createRedButton(window.get(), descriptionInput::cancelButtonPos, btnId::cancel, frms.buttonUp, frms.buttonDown);
+
+    windowRefresh(window.get());
+
+    Color backgroundColor = static_cast<Color>(
+        *(frms.background.getData() + windowWidth * descriptionInput::inputPos.y + descriptionInput::inputPos.x) & COLOR_LAST);
+
+    std::string editableText = currentInput != nullptr ? currentInput : "";
+
+    TextInputOptions options;
+    options.doneKeyCode = btnId::done;
+    options.cancelKeyCode = btnId::cancel;
+    options.cancelReturnCode = -1;
+    options.playReturnSound = false;
+    options.clearOnFirstBackspace = true;
+
+    int status = runTextInput(window.get(), editableText, maxLength,
+        descriptionInput::inputPos.x, descriptionInput::inputPos.y,
+        COLOR_GREEN | DRAW_TEXT_FLAG_NONE, backgroundColor, 0, options);
+
+    if (status == 0) {
+        result = std::move(editableText);
+        return result.c_str();
+    }
+
+    return nullptr;
+}
+
+const char* showDescriptionInputDialog(const char* title, const char* currentInput, int maxLength,
+    int windowX, int windowY, const char* doneText, const char* cancelText)
+{
+    return showDescriptionInputDialog(title, currentInput, maxLength, windowX, windowY,
+        doneText, cancelText, WINDOW_MODAL | WINDOW_MOVE_ON_TOP);
+}
+
 // 0x41CF20 dialog_out
-int showDialogBox(const char* title, const char** body, int bodyLength, int x, int y, ColorWithFlags titleColor, const char* secondaryButtonText, ColorWithFlags bodyColor, int flags)
+int showDialogBox(const char* title, const char** body, int bodyLength, int x, int y, ColorWithFlags titleColor, const char* secondaryButtonText, ColorWithFlags bodyColor, DialogBoxOptions flags)
 {
     using namespace fallout::dbox;
 
@@ -544,10 +666,10 @@ int showDialogBox(const char* title, const char** body, int bodyLength, int x, i
     bool hasTwoButtons = (secondaryButtonText != nullptr);
     const bool hasTitle = (title != nullptr);
 
-    if ((flags & DIALOG_BOX_YES_NO) != 0) {
+    if ((flags & DialogBoxOptions::YesNoButtons) != DialogBoxOptions::None) {
         hasTwoButtons = true;
-        flags |= DIALOG_BOX_LARGE;
-        flags &= ~DIALOG_BOX_NO_BUTTONS;
+        flags = flags | DialogBoxOptions::Large;
+        flags = flags & ~DialogBoxOptions::NoButtons;
     }
 
     int maximumLineWidth = hasTitle ? fontGetStringWidth(title) : 0;
@@ -556,22 +678,20 @@ int showDialogBox(const char* title, const char** body, int bodyLength, int x, i
     }
 
     int linesCount = bodyLength;
-    int dialogType;
+    alert::DialogConfig config;
 
-    if ((flags & DIALOG_BOX_LARGE) != 0 || hasTwoButtons) {
-        dialogType = alert::DIALOG_TYPE_LARGE;
-    } else if ((flags & DIALOG_BOX_MEDIUM) != 0) {
-        dialogType = alert::DIALOG_TYPE_MEDIUM;
+    if ((flags & DialogBoxOptions::Large) != DialogBoxOptions::None || hasTwoButtons) {
+        config = alert::kLargeDialogConfig;
+    } else if ((flags & DialogBoxOptions::Medium) != DialogBoxOptions::None) {
+        config = alert::kMediumDialogConfig;
     } else {
         if (hasTitle) linesCount++;
 
-        dialogType = (maximumLineWidth > 168 || linesCount > 5) ? alert::DIALOG_TYPE_LARGE : alert::DIALOG_TYPE_MEDIUM;
+        config = (maximumLineWidth > 168 || linesCount > 5) ? alert::kLargeDialogConfig : alert::kMediumDialogConfig;
     }
 
-    alert::DialogConfig config = alert::kDialogConfigs[dialogType];
-
     FrmImage bg;
-    if (!bg.lock(alert::kDialogBoxBackgroundFrmIds[dialogType])) return -1;
+    if (!bg.lock(config.backgroundFrameId)) return -1;
 
     // Maintain original position in original resolution, otherwise center it.
     x += (screenGetWidth() - 640) / 2;
@@ -587,8 +707,8 @@ int showDialogBox(const char* title, const char** body, int bodyLength, int x, i
     alert::DialogFrms frms;
 
     // Resources init
-    const bool hasPrimaryButton = (flags & DIALOG_BOX_NO_BUTTONS) == 0;
-    const bool hasSecondaryButton = hasTwoButtons && dialogType == alert::DIALOG_TYPE_LARGE;
+    const bool hasPrimaryButton = (flags & DialogBoxOptions::NoButtons) == DialogBoxOptions::None;
+    const bool hasSecondaryButton = hasTwoButtons && config.backgroundFrameId == InterfaceFrameId::LargeDialog;
 
     if (hasPrimaryButton || hasSecondaryButton) {
         if (!alert::loadImages(frms) || !messageListInit(&messageList)) return -1;
@@ -613,7 +733,7 @@ int showDialogBox(const char* title, const char** body, int bodyLength, int x, i
             blitBufferToBuffer(frms.done.getData(), frms.done.getWidth(), frms.done.getHeight(), frms.done.getWidth(),
                 windowBuf + bgWidth * config.doneY + doneBoxX, bgWidth);
 
-            messageListItem.num = ((flags & DIALOG_BOX_YES_NO) == 0) ? 100 : 101; // 100 - DONE, 101 - YES
+            messageListItem.num = ((flags & DialogBoxOptions::YesNoButtons) == DialogBoxOptions::None) ? 100 : 101; // 100 - DONE, 101 - YES
             if (messageListGetItem(&messageList, &messageListItem)) {
                 fontDrawText(windowBuf + bgWidth * (config.doneY + 3) + doneBoxX + 35,
                     messageListItem.text, bgWidth, bgWidth, COLOR_DARK_YELLOW);
@@ -627,7 +747,7 @@ int showDialogBox(const char* title, const char** body, int bodyLength, int x, i
 
         // Second button
         if (hasSecondaryButton) {
-            if ((flags & DIALOG_BOX_YES_NO) != 0) {
+            if ((flags & DialogBoxOptions::YesNoButtons) != DialogBoxOptions::None) {
                 secondaryButtonText = getmsg(&messageList, &messageListItem, 102); // 102 - NO
             }
 
@@ -660,7 +780,7 @@ int showDialogBox(const char* title, const char** body, int bodyLength, int x, i
         int bgWidth = bg.getWidth();
         int xOffset = 0;
 
-        if ((flags & DIALOG_BOX_NO_HORIZONTAL_CENTERING) != 0) {
+        if ((flags & DialogBoxOptions::NoHorizontalCentering) != DialogBoxOptions::None) {
             xOffset = config.x;
         } else {
             xOffset = (bgWidth - fontGetStringWidth(text)) / 2;
@@ -670,7 +790,7 @@ int showDialogBox(const char* title, const char** body, int bodyLength, int x, i
     };
 
     // Vertical center
-    if ((flags & DIALOG_BOX_NO_VERTICAL_CENTERING) == 0) {
+    if ((flags & DialogBoxOptions::NoVerticalCentering) == DialogBoxOptions::None) {
         int numberOfLines = hasTitle ? 1 : 0;
 
         for (int index = 0; index < bodyLength; index++) {
@@ -735,8 +855,6 @@ int showDialogBox(const char* title, const char** body, int bodyLength, int x, i
 
     int rc = -1;
     while (rc == -1) {
-        sharedFpsLimiter.mark();
-
         int keyCode = inputGetInput();
 
         if (keyCode == btnId::done) { // First button (Done/Yes)
@@ -747,7 +865,7 @@ int showDialogBox(const char* title, const char** body, int bodyLength, int x, i
         } else if (keyCode == KEY_ESCAPE || keyCode == btnId::cancel) { // Second button (NO) or ESC
             rc = 0;
         } else {
-            if ((flags & DIALOG_BOX_YES_NO) != 0) {
+            if ((flags & DialogBoxOptions::YesNoButtons) != DialogBoxOptions::None) {
                 if (keyCode == KEY_UPPERCASE_Y || keyCode == KEY_LOWERCASE_Y) {
                     rc = 1;
                 } else if (keyCode == KEY_UPPERCASE_N || keyCode == KEY_LOWERCASE_N) {
@@ -760,8 +878,7 @@ int showDialogBox(const char* title, const char** body, int bodyLength, int x, i
             rc = 1;
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     if (initializedButtons) {
@@ -792,7 +909,7 @@ namespace {
 } // namespace
 
 // 0x41DE90 file_dialog
-int showLoadFileDialog(char* title, char** fileList, char* dest, int fileListLength, int x, int y, int flags)
+int showLoadFileDialog(char* title, char** fileList, char* dest, int fileListLength, int x, int y)
 {
     using namespace fallout::dbox;
     ScopedFont mainFont(103);
@@ -823,8 +940,6 @@ int showLoadFileDialog(char* title, char** fileList, char* dest, int fileListLen
 
     int rc = -1;
     while (rc == -1) {
-        sharedFpsLimiter.mark();
-
         unsigned int tick = getTicks();
         int keyCode = inputGetInput();
         int scrollDirection = file::scrollDirection::none;
@@ -876,6 +991,7 @@ int showLoadFileDialog(char* title, char** fileList, char* dest, int fileListLen
         } else {
             file::NavigationState nav { selectedFileIndex, pageOffset, maxPageOffset,
                 isScrollable, bgWidth, doubleClickSelectedFileIndex };
+
             file::handleKeyboardNavigation(keyCode, nav, ctx.windowBuffer, fileList, fileListLength);
         }
 
@@ -886,13 +1002,13 @@ int showLoadFileDialog(char* title, char** fileList, char* dest, int fileListLen
         };
 
         file::handleScrolling(ctx.window.get(), ctx.windowBuffer, fileList, scrollDirection, scrollState, tick, rc);
+        windowRefresh(ctx.window.get());
 
         if (_game_user_wants_to_quit) {
             rc = 1;
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     messageListFree(&ctx.messageList);
@@ -921,7 +1037,7 @@ namespace {
 } // namespace
 
 // 0x41EA78 save_file_dialog
-int showSaveFileDialog(char* title, char** fileList, char* dest, int fileListLength, int x, int y, int flags)
+int showSaveFileDialog(char* title, char** fileList, char* dest, int fileListLength, int x, int y)
 {
     using namespace fallout::dbox;
     ScopedFont mainFont(103);
@@ -976,7 +1092,7 @@ int showSaveFileDialog(char* title, char** fileList, char* dest, int fileListLen
 
     beginTextInput();
 
-    int blinkingCounter = 3;
+    unsigned int lastBlinkTime = getTicks();
     bool blink = false;
 
     int doubleClickSelectedFileIndex = -2;
@@ -984,8 +1100,6 @@ int showSaveFileDialog(char* title, char** fileList, char* dest, int fileListLen
 
     int rc = -1;
     while (rc == -1) {
-        sharedFpsLimiter.mark();
-
         unsigned int tick = getTicks();
         int keyCode = inputGetInput();
         int scrollDirection = file::scrollDirection::none;
@@ -1060,6 +1174,8 @@ int showSaveFileDialog(char* title, char** fileList, char* dest, int fileListLen
 
                     fontDrawText(fileNameBufferPtr, fileNameCopy, bgWidth, bgWidth, COLOR_GREEN);
                     fileDialogRenderFileList(ctx.windowBuffer, fileList, pageOffset, fileListLength, selectedFileIndex, bgWidth);
+
+                    windowRefresh(ctx.window.get());
                 }
             } else if (keyCode == btnId::scrollUpArrow) {
                 scrollDirection = file::scrollDirection::up;
@@ -1069,6 +1185,8 @@ int showSaveFileDialog(char* title, char** fileList, char* dest, int fileListLen
                 file::NavigationState nav { selectedFileIndex, pageOffset, maxPageOffset, isScrollable,
                     bgWidth, doubleClickSelectedFileIndex };
                 file::handleKeyboardNavigation(keyCode, nav, ctx.windowBuffer, fileList, fileListLength);
+
+                windowRefresh(ctx.window.get());
             }
         } else if (_isdoschar(keyCode)) {
             bufferFill(fileNameBufferPtr, fontGetStringWidth(fileNameCopy), cursorHeight, bgWidth, Color(100));
@@ -1089,12 +1207,13 @@ int showSaveFileDialog(char* title, char** fileList, char* dest, int fileListLen
         };
 
         auto handleCursorBlink = [&]() {
-            blinkingCounter -= 1;
-            if (blinkingCounter == 0) {
-                blinkingCounter = 3;
+            unsigned int now = getTicks();
+            if (now - lastBlinkTime >= dbox::blinkIntervalMs) {
+                lastBlinkTime = now;
                 Color color = blink ? Color(100) : COLOR_GREEN;
                 blink = !blink;
                 bufferFill(fileNameBufferPtr + fontGetStringWidth(fileNameCopy) - cursorWidth, cursorWidth, cursorHeight - 2, bgWidth, color);
+                windowRefresh(ctx.window.get());
             }
         };
 
@@ -1104,8 +1223,7 @@ int showSaveFileDialog(char* title, char** fileList, char* dest, int fileListLen
             rc = 1;
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     endTextInput();

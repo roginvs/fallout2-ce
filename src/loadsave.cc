@@ -2,7 +2,7 @@
 
 #include <assert.h>
 #include <stdio.h>
-#include <string.h>
+#include <string>
 #include <time.h>
 
 #include <algorithm>
@@ -20,7 +20,6 @@
 #include "db.h"
 #include "dbox.h"
 #include "debug.h"
-#include "delay.h"
 #include "display_monitor.h"
 #include "draw.h"
 #include "file_utils.h"
@@ -48,6 +47,7 @@
 #include "proto.h"
 #include "queue.h"
 #include "random.h"
+#include "scheduler.h"
 #include "scripts.h"
 #include "settings.h"
 #include "sfall_callbacks.h"
@@ -174,7 +174,6 @@ static void _ShowSlotList(LoadSaveWindowType windowType);
 static void _DrawInfoBox(int slot);
 static int _LoadTumbSlot(int slot);
 static int _GetComment(int slot);
-static int _get_input_str2(int win, int doneKeyCode, int cancelKeyCode, char* description, int maxLength, int x, int y, ColorWithFlags textColor, Color backgroundColor, int flags);
 static int _DummyFunc(File* stream);
 static int _PrepLoad(File* stream);
 static int _EndLoad(File* stream);
@@ -320,7 +319,8 @@ static unsigned char* _snapshotBuf;
 static MessageListItem gLoadSaveMessageListItem;
 
 // 0x6142C0 dbleclkcntr
-static int _dbleclkcntr;
+static int doubleClickTick;
+static int doubleClickDelayMs = 1000;
 
 // 0x6142C4 lsgwin
 static int gLoadSaveWindow;
@@ -587,7 +587,7 @@ int lsgSaveGame(LoadSaveMode mode)
         const char* body[] = {
             _str1,
         };
-        showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_LARGE);
+        showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DialogBoxOptions::Large);
 
         loadSaveMessageListReset();
 
@@ -627,7 +627,7 @@ int lsgSaveGame(LoadSaveMode mode)
             _str1,
             _str2,
         };
-        showDialogBox(_str0, body, 2, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_LARGE);
+        showDialogBox(_str0, body, 2, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DialogBoxOptions::Large);
 
         lsgWindowFree(LoadSaveWindowType::SaveGame);
 
@@ -660,13 +660,11 @@ int lsgSaveGame(LoadSaveMode mode)
     _DrawInfoBox(_slot_cursor);
     windowRefresh(gLoadSaveWindow);
 
-    _dbleclkcntr = 24;
+    doubleClickTick = getTicks();
 
     int rc = -1;
     int doubleClickSlot = -1;
     while (rc == -1) {
-        sharedFpsLimiter.mark();
-
         unsigned int tick = getTicks();
         int keyCode = inputGetInput();
         bool selectionChanged = false;
@@ -774,10 +772,13 @@ int lsgSaveGame(LoadSaveMode mode)
                 if (clickedSlot == doubleClickSlot) {
                     keyCode = kLoadSaveActionDone;
                     soundPlayFile("ib1p1xx1");
+                    doubleClickSlot = -1;
+                } else {
+                    doubleClickSlot = _slot_cursor;
+                    doubleClickTick = getTicks();
                 }
 
                 selectionChanged = true;
-                doubleClickSlot = _slot_cursor;
                 scrollDirection = LoadSaveScrollDirection::None;
             } break;
 
@@ -809,7 +810,7 @@ int lsgSaveGame(LoadSaveMode mode)
                 rc = 1;
                 // Save game already exists, overwrite?
                 const char* title = getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 131);
-                if (showDialogBox(title, nullptr, 0, 169, 131, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_YES_NO) == 0) {
+                if (showDialogBox(title, nullptr, 0, 169, 131, COLOR_AMBER, nullptr, COLOR_AMBER, DialogBoxOptions::YesNoButtons) == 0) {
                     rc = -1;
                 }
             } else {
@@ -823,22 +824,30 @@ int lsgSaveGame(LoadSaveMode mode)
         if (scrollDirection != LoadSaveScrollDirection::None) {
             unsigned int scrollVelocity = 4;
             bool isScrolling = false;
-            int scrollCounter = 0;
+            unsigned int holdStartTick = getTicks();
+            unsigned int lastStepTick = 0;
+
             do {
-                sharedFpsLimiter.mark();
+                unsigned int now = getTicks();
+                bool shouldStep = false;
 
-                unsigned int start = getTicks();
-                scrollCounter += 1;
-
-                if ((!isScrolling && scrollCounter == 1) || (isScrolling && scrollCounter > 14.4)) {
+                if (!isScrolling) {
+                    shouldStep = true;
                     isScrolling = true;
+                    lastStepTick = now;
+                } else if (now - holdStartTick > 600) {
+                    unsigned int stepInterval = 1000 / scrollVelocity;
+                    if (now - lastStepTick >= stepInterval) {
+                        shouldStep = true;
+                        lastStepTick = now;
 
-                    if (scrollCounter > 14.4) {
-                        scrollVelocity += 1;
-                        if (scrollVelocity > 24) {
-                            scrollVelocity = 24;
+                        if (scrollVelocity < 24) {
+                            scrollVelocity += 1;
                         }
                     }
+                }
+
+                if (shouldStep) {
                     // handle scrolling between pages via buttons
                     if (scrollDirection == LoadSaveScrollDirection::Up) {
                         _slot_cursor--;
@@ -848,7 +857,6 @@ int lsgSaveGame(LoadSaveMode mode)
                             if (_currentSlotPage > 0) {
                                 _currentSlotPage--;
                                 _ShowSlotList(LoadSaveWindowType::LoadGame);
-                                windowRefresh(gLoadSaveWindow);
                                 _slot_cursor = (_currentSlotPage * 10) + 9; // Move to the last slot of the previous page
                             } else {
                                 _slot_cursor = 0; // Prevent underflow
@@ -862,7 +870,6 @@ int lsgSaveGame(LoadSaveMode mode)
                             if (_currentSlotPage < (saveLoadTotalSlots / 10) - 1) { // Max pages: 0-9
                                 _currentSlotPage++;
                                 _ShowSlotList(LoadSaveWindowType::LoadGame);
-                                windowRefresh(gLoadSaveWindow);
                                 _slot_cursor = _currentSlotPage * 10; // Move to the first slot of the next page
                             } else {
                                 _slot_cursor = (saveLoadTotalSlots - 1); // Prevent overflow (last slot overall)
@@ -905,17 +912,10 @@ int lsgSaveGame(LoadSaveMode mode)
                     windowRefresh(gLoadSaveWindow);
                 }
 
-                if (scrollCounter > 14.4) {
-                    delay_ms(1000 / scrollVelocity - (getTicks() - start));
-                } else {
-                    delay_ms(1000 / 24 - (getTicks() - start));
-                }
-
                 keyCode = inputGetInput();
 
                 renderFpsCounter();
-                renderPresent();
-                sharedFpsLimiter.throttle();
+                scheduler.finishUpdate();
             } while (keyCode != 505 && keyCode != 503);
         } else {
             if (selectionChanged) {
@@ -950,17 +950,14 @@ int lsgSaveGame(LoadSaveMode mode)
 
                 _DrawInfoBox(_slot_cursor);
                 _ShowSlotList(LoadSaveWindowType::SaveGame);
+
+                windowRefresh(gLoadSaveWindow);
             }
 
-            windowRefresh(gLoadSaveWindow);
-
-            _dbleclkcntr -= 1;
-            if (_dbleclkcntr == 0) {
-                _dbleclkcntr = 24;
+            if ((getTicks() - doubleClickTick) > doubleClickDelayMs) {
+                doubleClickTick = getTicks();
                 doubleClickSlot = -1;
             }
-
-            delay_ms(1000 / 24 - (getTicks() - tick));
         }
 
         if (rc == 1) {
@@ -978,7 +975,7 @@ int lsgSaveGame(LoadSaveMode mode)
                 const char* body[1] = {
                     _str1,
                 };
-                showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_LARGE);
+                showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DialogBoxOptions::Large);
                 rc = -1;
             } else if (v50 == 0) {
                 gameMouseSetCursor(MOUSE_CURSOR_ARROW);
@@ -998,7 +995,7 @@ int lsgSaveGame(LoadSaveMode mode)
                     const char* body[1] = {
                         _str1,
                     };
-                    showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_LARGE);
+                    showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DialogBoxOptions::Large);
 
                     if (_GetSlotList() == -1) {
                         windowRefresh(gLoadSaveWindow);
@@ -1019,7 +1016,7 @@ int lsgSaveGame(LoadSaveMode mode)
                             _str1,
                             _str2,
                         };
-                        showDialogBox(_str0, body, 2, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_LARGE);
+                        showDialogBox(_str0, body, 2, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DialogBoxOptions::Large);
 
                         lsgWindowFree(LoadSaveWindowType::SaveGame);
 
@@ -1057,14 +1054,14 @@ int lsgSaveGame(LoadSaveMode mode)
                     _ShowSlotList(LoadSaveWindowType::SaveGame);
                     _DrawInfoBox(_slot_cursor);
                     windowRefresh(gLoadSaveWindow);
-                    _dbleclkcntr = 24;
+
+                    doubleClickTick = getTicks();
                 }
             }
         }
 
         renderFpsCounter();
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     gameMouseSetCursor(MOUSE_CURSOR_ARROW);
@@ -1141,25 +1138,11 @@ int lsgLoadGame(LoadSaveMode mode)
     _patches = settings.system.master_patches_path.c_str();
 
     if (mode == LoadSaveMode::Quick && _quick_done) {
-        int quickSaveWindowX = (screenGetWidth() - LS_WINDOW_WIDTH) / 2;
-        int quickSaveWindowY = (screenGetHeight() - LS_WINDOW_HEIGHT) / 2;
-        int window = windowCreate(quickSaveWindowX,
-            quickSaveWindowY,
-            LS_WINDOW_WIDTH,
-            LS_WINDOW_HEIGHT,
-            static_cast<ColorWithFlags>(256),
-            WINDOW_MODAL | WINDOW_DONT_MOVE_TOP);
-        if (window != -1) {
-            unsigned char* windowBuffer = windowGetBuffer(window);
-            bufferFill(windowBuffer, LS_WINDOW_WIDTH, LS_WINDOW_HEIGHT, LS_WINDOW_WIDTH, COLOR_BLACK);
-            windowRefresh(window);
-            renderPresent();
-        }
+        // NOTE: Original game created a black window here to black out the screen
+        //  before quick-loading. Since the screen is faded out almost immediately
+        //  afterward during the load sequence anyway, it was removed
 
         if (lsgLoadGameInSlot(_slot_cursor) != -1) {
-            if (window != -1) {
-                windowDestroy(window);
-            }
             gameMouseSetCursor(MOUSE_CURSOR_ARROW);
             return 1;
         }
@@ -1175,15 +1158,11 @@ int lsgLoadGame(LoadSaveMode mode)
         }
         messageListRepositorySetStandardMessageList(STANDARD_MESSAGE_LIST_LSGAME, &gLoadSaveMessageList);
 
-        if (window != -1) {
-            windowDestroy(window);
-        }
-
         gameMouseSetCursor(MOUSE_CURSOR_ARROW);
         soundPlayFile("iisxxxx1");
         stringCopy(_str0, getmsg(&gLoadSaveMessageList, &messageListItem, 134));
         stringCopy(_str1, getmsg(&gLoadSaveMessageList, &messageListItem, 135));
-        showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_LARGE);
+        showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DialogBoxOptions::Large);
 
         loadSaveMessageListReset();
         mapNewMap();
@@ -1227,7 +1206,7 @@ int lsgLoadGame(LoadSaveMode mode)
     if (_GetSlotList() == -1) {
         gameMouseSetCursor(MOUSE_CURSOR_ARROW);
         windowRefresh(gLoadSaveWindow);
-        renderPresent();
+        scheduler.presentNow();
         if (mode == LoadSaveMode::FromMainMenu) {
             mainMenuShowSubscreen(true);
         }
@@ -1235,7 +1214,7 @@ int lsgLoadGame(LoadSaveMode mode)
         stringCopy(_str0, getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 106));
         stringCopy(_str1, getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 107));
         snprintf(_str2, sizeof(_str2), "\"%s\\\"", "SAVEGAME");
-        showDialogBox(_str0, body, 2, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_LARGE);
+        showDialogBox(_str0, body, 2, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DialogBoxOptions::Large);
         lsgWindowFree(windowType);
         return -1;
     }
@@ -1282,18 +1261,16 @@ int lsgLoadGame(LoadSaveMode mode)
     _ShowSlotList(LoadSaveWindowType::LoadGame);
     _DrawInfoBox(_slot_cursor);
     windowRefresh(gLoadSaveWindow);
-    renderPresent();
+    scheduler.presentNow();
     if (mode == LoadSaveMode::FromMainMenu) {
         mainMenuShowSubscreen(true);
     }
-    _dbleclkcntr = 24;
+    doubleClickTick = getTicks();
 
     int rc = -1;
 
     int doubleClickSlot = -1;
     while (rc == -1) {
-        sharedFpsLimiter.mark();
-
         unsigned int time = getTicks();
         int keyCode = devAutoloadPending ? kLoadSaveActionDone : inputGetInput();
         devAutoloadPending = false;
@@ -1404,6 +1381,7 @@ int lsgLoadGame(LoadSaveMode mode)
 
                 selectionChanged = true;
                 doubleClickSlot = _slot_cursor;
+                doubleClickTick = getTicks();
                 scrollDirection = LoadSaveScrollDirection::None;
             } break;
 
@@ -1443,22 +1421,30 @@ int lsgLoadGame(LoadSaveMode mode)
         if (scrollDirection != LoadSaveScrollDirection::None) {
             unsigned int scrollVelocity = 4;
             bool isScrolling = false;
-            int scrollCounter = 0;
+            unsigned int holdStartTick = getTicks();
+            unsigned int lastStepTick = 0;
+
             do {
-                sharedFpsLimiter.mark();
+                unsigned int now = getTicks();
+                bool shouldStep = false;
 
-                unsigned int start = getTicks();
-                scrollCounter += 1;
-
-                if ((!isScrolling && scrollCounter == 1) || (isScrolling && scrollCounter > 14.4)) {
+                if (!isScrolling) {
+                    shouldStep = true;
                     isScrolling = true;
+                    lastStepTick = now;
+                } else if (now - holdStartTick > 600) {
+                    unsigned int stepInterval = 1000 / scrollVelocity;
+                    if (now - lastStepTick >= stepInterval) {
+                        shouldStep = true;
+                        lastStepTick = now;
 
-                    if (scrollCounter > 14.4) {
-                        scrollVelocity += 1;
-                        if (scrollVelocity > 24) {
-                            scrollVelocity = 24;
+                        if (scrollVelocity < 24) {
+                            scrollVelocity += 1;
                         }
                     }
+                }
+
+                if (shouldStep) {
                     // handle scrolling between pages via buttons
                     if (scrollDirection == LoadSaveScrollDirection::Up) {
                         _slot_cursor--;
@@ -1468,7 +1454,6 @@ int lsgLoadGame(LoadSaveMode mode)
                             if (_currentSlotPage > 0) {
                                 _currentSlotPage--;
                                 _ShowSlotList(LoadSaveWindowType::LoadGame);
-                                windowRefresh(gLoadSaveWindow);
                                 _slot_cursor = (_currentSlotPage * 10) + 9; // Move to the last slot of the previous page
                             } else {
                                 _slot_cursor = 0; // Don't go under
@@ -1483,7 +1468,6 @@ int lsgLoadGame(LoadSaveMode mode)
                             if (_currentSlotPage < (saveLoadTotalSlots / 10) - 1) { // Max pages: 0-9
                                 _currentSlotPage++;
                                 _ShowSlotList(LoadSaveWindowType::LoadGame);
-                                windowRefresh(gLoadSaveWindow);
                                 _slot_cursor = _currentSlotPage * 10; // Move to the first slot of the next page
                             } else {
                                 _slot_cursor = (saveLoadTotalSlots - 1); // Prevent overflow (last slot overall)
@@ -1524,17 +1508,10 @@ int lsgLoadGame(LoadSaveMode mode)
                     windowRefresh(gLoadSaveWindow);
                 }
 
-                if (scrollCounter > 14.4) {
-                    delay_ms(1000 / scrollVelocity - (getTicks() - start));
-                } else {
-                    delay_ms(1000 / 24 - (getTicks() - start));
-                }
-
                 keyCode = inputGetInput();
 
                 renderFpsCounter();
-                renderPresent();
-                sharedFpsLimiter.throttle();
+                scheduler.finishUpdate();
             } while (keyCode != 505 && keyCode != 503);
         } else {
             if (selectionChanged) {
@@ -1568,13 +1545,12 @@ int lsgLoadGame(LoadSaveMode mode)
 
                 _DrawInfoBox(_slot_cursor);
                 _ShowSlotList(LoadSaveWindowType::LoadGame);
+
+                windowRefresh(gLoadSaveWindow);
             }
 
-            windowRefresh(gLoadSaveWindow);
-
-            _dbleclkcntr -= 1;
-            if (_dbleclkcntr == 0) {
-                _dbleclkcntr = 24;
+            if ((getTicks() - doubleClickTick) > doubleClickDelayMs) {
+                doubleClickTick = getTicks();
                 doubleClickSlot = -1;
             }
         }
@@ -1586,14 +1562,14 @@ int lsgLoadGame(LoadSaveMode mode)
                 stringCopy(_str0, getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 134));
                 stringCopy(_str1, getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 136));
                 stringCopy(_str2, getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 135));
-                showDialogBox(_str0, body, 2, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_LARGE);
+                showDialogBox(_str0, body, 2, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DialogBoxOptions::Large);
                 rc = -1;
                 break;
             case LoadSaveSlotState::Error:
                 soundPlayFile("iisxxxx1");
                 stringCopy(_str0, getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 134));
                 stringCopy(_str1, getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 136));
-                showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_LARGE);
+                showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DialogBoxOptions::Large);
                 rc = -1;
                 break;
             default:
@@ -1602,7 +1578,7 @@ int lsgLoadGame(LoadSaveMode mode)
                     soundPlayFile("iisxxxx1");
                     stringCopy(_str0, getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 134));
                     stringCopy(_str1, getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 135));
-                    showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_LARGE);
+                    showDialogBox(_str0, body, 1, 169, 116, COLOR_AMBER, nullptr, COLOR_AMBER, DialogBoxOptions::Large);
                     mapNewMap();
                     _game_user_wants_to_quit = GAME_QUIT_REQUEST_MAIN_MENU;
                     rc = -1;
@@ -1612,8 +1588,7 @@ int lsgLoadGame(LoadSaveMode mode)
         }
 
         renderFpsCounter();
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     if (mode == LoadSaveMode::FromMainMenu && rc == 0) {
@@ -2010,6 +1985,26 @@ static int lsgPerformSaveGame()
         }
     }
 
+    // SFALL: Rest overrides are the first section of sfalldb.sav.
+    snprintf(_gmpath, sizeof(_gmpath), "SAVEGAME\\SLOT%.2d\\sfalldb.sav", _slot_cursor + 1);
+    _flptr = fileOpen(_gmpath, "wb");
+    if (_flptr == nullptr) {
+        debugPrint("LOADSAVE (SFALL): ** Error opening rest overrides for writing **\n");
+        _RestoreSave();
+        backgroundSoundResume();
+        return -1;
+    }
+    bool restSaved = wmRestOverridesSave(_flptr);
+    // Empty sfall critter base/bonus stat sections.
+    restSaved = restSaved && fileWriteInt32(_flptr, 0) != -1 && fileWriteInt32(_flptr, 0) != -1;
+    fileClose(_flptr);
+    if (!restSaved) {
+        debugPrint("LOADSAVE (SFALL): ** Error saving rest overrides **\n");
+        _RestoreSave();
+        backgroundSoundResume();
+        return -1;
+    }
+
     char ceSavePath[COMPAT_MAX_PATH];
     snprintf(ceSavePath, sizeof(ceSavePath), "%s\\SAVEGAME\\SLOT%.2d\\ce.sav", _patches, _slot_cursor + 1);
     if (!ceSaveGameData(ceSavePath)) {
@@ -2029,11 +2024,13 @@ static int lsgPerformSaveGame()
     }
 #endif
 
-    gLoadSaveMessageListItem.num = 140;
-    if (messageListGetItem(&gLoadSaveMessageList, &gLoadSaveMessageListItem)) {
-        displayMonitorAddMessage(gLoadSaveMessageListItem.text);
-    } else {
-        debugPrint("\nError: Couldn't find LoadSave Message!");
+    if (!_quick_done) {
+        gLoadSaveMessageListItem.num = 140;
+        if (messageListGetItem(&gLoadSaveMessageList, &gLoadSaveMessageListItem)) {
+            displayMonitorAddMessage(gLoadSaveMessageListItem.text);
+        } else {
+            debugPrint("\nError: Couldn't find LoadSave Message!");
+        }
     }
 
     backgroundSoundResume();
@@ -2135,6 +2132,10 @@ static int lsgLoadGameInSlot(int slot)
         }
     }
 
+    // SFALL: The drug pids of the loaded drug effects (from sfallgv.sav, else
+    // found by the effects).
+    drugEffectEventsRestorePids();
+
     char ceSavePath[COMPAT_MAX_PATH];
     snprintf(ceSavePath, sizeof(ceSavePath), "%s\\SAVEGAME\\SLOT%.2d\\ce.sav", _patches, _slot_cursor + 1);
     ceLoadGameData(ceSavePath);
@@ -2144,11 +2145,13 @@ static int lsgLoadGameInSlot(int slot)
     _proto_dude_update_gender();
 
     // Game Loaded.
-    gLoadSaveMessageListItem.num = 141;
-    if (messageListGetItem(&gLoadSaveMessageList, &gLoadSaveMessageListItem) == 1) {
-        displayMonitorAddMessage(gLoadSaveMessageListItem.text);
-    } else {
-        debugPrint("\nError: Couldn't find LoadSave Message!");
+    if (!_quick_done) {
+        gLoadSaveMessageListItem.num = 141;
+        if (messageListGetItem(&gLoadSaveMessageList, &gLoadSaveMessageListItem)) {
+            displayMonitorAddMessage(gLoadSaveMessageListItem.text);
+        } else {
+            debugPrint("\nError: Couldn't find LoadSave Message!");
+        }
     }
 
     _loadingGame = false;
@@ -2639,7 +2642,6 @@ static int _LoadTumbSlot(int slot)
     return 0;
 }
 
-// 0x47ED5C
 static int _GetComment(int slot)
 {
     // Maintain original position in original resolution, otherwise center it.
@@ -2649,223 +2651,31 @@ static int _GetComment(int slot)
     int commentWindowY = screenGetHeight() != 480
         ? (screenGetHeight() - _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getHeight()) / 2
         : LS_COMMENT_WINDOW_Y;
-    int window = windowCreate(commentWindowX,
+
+    std::string doneText = getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 104);
+    std::string cancelText = getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 105);
+    std::string title = getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 130);
+
+    const char* currentDescription = (_LSstatus[_slot_cursor] == LoadSaveSlotState::Occupied)
+        ? _LSData[slot].description
+        : "";
+
+    const char* newDescription = showDescriptionInputDialog(
+        title.data(),
+        currentDescription,
+        LOAD_SAVE_DESCRIPTION_LENGTH - 1,
+        commentWindowX,
         commentWindowY,
-        _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth(),
-        _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getHeight(),
-        static_cast<ColorWithFlags>(256),
-        WINDOW_MODAL | WINDOW_MOVE_ON_TOP);
-    if (window == -1) {
-        return -1;
-    }
+        doneText.data(),
+        cancelText.data());
 
-    unsigned char* windowBuffer = windowGetBuffer(window);
-    memcpy(windowBuffer,
-        _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getData(),
-        static_cast<size_t>(_loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getHeight()) * _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth());
-
-    fontSetCurrent(103);
-
-    const char* msg;
-
-    // DONE
-    msg = getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 104);
-    fontDrawText(windowBuffer + _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth() * 57 + 56,
-        msg,
-        _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth(),
-        _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth(),
-        COLOR_DARK_YELLOW);
-
-    // CANCEL
-    msg = getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 105);
-    fontDrawText(windowBuffer + _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth() * 57 + 181,
-        msg,
-        _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth(),
-        _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth(),
-        COLOR_DARK_YELLOW);
-
-    // DESCRIPTION
-    msg = getmsg(&gLoadSaveMessageList, &gLoadSaveMessageListItem, 130);
-
-    char title[260];
-    stringCopy(title, msg);
-
-    int width = fontGetStringWidth(title);
-    fontDrawText(windowBuffer + _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth() * 7 + (_loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth() - width) / 2,
-        title,
-        _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth(),
-        _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth(),
-        COLOR_DARK_YELLOW);
-
-    fontSetCurrent(101);
-
-    int btn;
-
-    // DONE
-    btn = buttonCreate(window,
-        34,
-        58,
-        _loadsaveFrmImages[LOAD_SAVE_FRM_RED_BUTTON_PRESSED].getWidth(),
-        _loadsaveFrmImages[LOAD_SAVE_FRM_RED_BUTTON_PRESSED].getHeight(),
-        -1,
-        -1,
-        -1,
-        507,
-        _loadsaveFrmImages[LOAD_SAVE_FRM_RED_BUTTON_NORMAL].getData(),
-        _loadsaveFrmImages[LOAD_SAVE_FRM_RED_BUTTON_PRESSED].getData(),
-        nullptr,
-        BUTTON_FLAG_TRANSPARENT);
-    if (btn != -1) {
-        buttonSetCallbacks(btn, _gsound_red_butt_press, _gsound_red_butt_release);
-    }
-
-    // CANCEL
-    btn = buttonCreate(window,
-        160,
-        58,
-        _loadsaveFrmImages[LOAD_SAVE_FRM_RED_BUTTON_PRESSED].getWidth(),
-        _loadsaveFrmImages[LOAD_SAVE_FRM_RED_BUTTON_PRESSED].getHeight(),
-        -1,
-        -1,
-        -1,
-        508,
-        _loadsaveFrmImages[LOAD_SAVE_FRM_RED_BUTTON_NORMAL].getData(),
-        _loadsaveFrmImages[LOAD_SAVE_FRM_RED_BUTTON_PRESSED].getData(),
-        nullptr,
-        BUTTON_FLAG_TRANSPARENT);
-    if (btn != -1) {
-        buttonSetCallbacks(btn, _gsound_red_butt_press, _gsound_red_butt_release);
-    }
-
-    windowRefresh(window);
-
-    char description[LOAD_SAVE_DESCRIPTION_LENGTH];
-    if (_LSstatus[_slot_cursor] == LoadSaveSlotState::Occupied) {
-        strncpy(description, _LSData[slot].description, LOAD_SAVE_DESCRIPTION_LENGTH);
-    } else {
-        memset(description, '\0', LOAD_SAVE_DESCRIPTION_LENGTH);
-    }
-
-    int rc;
-
-    Color backgroundColor = static_cast<Color>(*(_loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getData() + _loadsaveFrmImages[LOAD_SAVE_FRM_BOX].getWidth() * 35 + 24) & COLOR_LAST);
-    if (_get_input_str2(window, 507, 508, description, LOAD_SAVE_DESCRIPTION_LENGTH - 1, 24, 35, COLOR_GREEN | DRAW_TEXT_FLAG_NONE, backgroundColor, 0) == 0) {
-        strncpy(_LSData[slot].description, description, LOAD_SAVE_DESCRIPTION_LENGTH);
+    if (newDescription != nullptr) {
+        strncpy(_LSData[slot].description, newDescription, LOAD_SAVE_DESCRIPTION_LENGTH);
         _LSData[slot].description[LOAD_SAVE_DESCRIPTION_LENGTH - 1] = '\0';
-        rc = 1;
-    } else {
-        rc = 0;
+        return 1;
     }
 
-    windowDestroy(window);
-
-    return rc;
-}
-
-// 0x47F084
-static int _get_input_str2(int win, int doneKeyCode, int cancelKeyCode, char* description, int maxLength, int x, int y, ColorWithFlags textColor, Color backgroundColor, int flags)
-{
-    int cursorWidth = fontGetStringWidth("_") - 4;
-    int windowWidth = windowGetWidth(win);
-    int lineHeight = fontGetLineHeight();
-    unsigned char* windowBuffer = windowGetBuffer(win);
-    if (maxLength > 255) {
-        maxLength = 255;
-    }
-
-    char text[256];
-    strcpy(text, description);
-
-    size_t textLength = strlen(text);
-    text[textLength] = ' ';
-    text[textLength + 1] = '\0';
-
-    int nameWidth = fontGetStringWidth(text);
-
-    bufferFill(windowBuffer + windowWidth * y + x, nameWidth, lineHeight, windowWidth, backgroundColor);
-    fontDrawText(windowBuffer + windowWidth * y + x, text, windowWidth, windowWidth, textColor);
-
-    windowRefresh(win);
-    renderPresent();
-
-    beginTextInput();
-
-    int blinkCounter = 3;
-    bool blink = false;
-
-    int v1 = 0;
-
-    int rc = 1;
-    while (rc == 1) {
-        sharedFpsLimiter.mark();
-
-        int tick = getTicks();
-
-        int keyCode = inputGetInput();
-        if ((keyCode & 0x80000000) == 0) {
-            v1++;
-        }
-
-        if (keyCode == doneKeyCode || keyCode == KEY_RETURN) {
-            rc = 0;
-        } else if (keyCode == cancelKeyCode || keyCode == KEY_ESCAPE) {
-            rc = -1;
-        } else {
-            if ((keyCode == KEY_DELETE || keyCode == KEY_BACKSPACE) && textLength > 0) {
-                bufferFill(windowBuffer + windowWidth * y + x, fontGetStringWidth(text), lineHeight, windowWidth, backgroundColor);
-
-                // TODO: Probably incorrect, needs testing.
-                if (v1 == 1) {
-                    textLength = 1;
-                }
-
-                text[textLength - 1] = ' ';
-                text[textLength] = '\0';
-                fontDrawText(windowBuffer + windowWidth * y + x, text, windowWidth, windowWidth, textColor);
-                textLength--;
-            } else if ((keyCode >= KEY_FIRST_INPUT_CHARACTER && keyCode <= KEY_LAST_INPUT_CHARACTER) && textLength < maxLength) {
-                if ((flags & 0x01) != 0) {
-                    if (!_isdoschar(keyCode)) {
-                        break;
-                    }
-                }
-
-                bufferFill(windowBuffer + windowWidth * y + x, fontGetStringWidth(text), lineHeight, windowWidth, backgroundColor);
-
-                text[textLength] = keyCode & 0xFF;
-                text[textLength + 1] = ' ';
-                text[textLength + 2] = '\0';
-                fontDrawText(windowBuffer + windowWidth * y + x, text, windowWidth, windowWidth, textColor);
-                textLength++;
-
-                windowRefresh(win);
-            }
-        }
-
-        blinkCounter -= 1;
-        if (blinkCounter == 0) {
-            blinkCounter = 3;
-            blink = !blink;
-
-            Color color = blink ? backgroundColor : static_cast<Color>(textColor & COLOR_LAST);
-            bufferFill(windowBuffer + windowWidth * y + x + fontGetStringWidth(text) - cursorWidth, cursorWidth, lineHeight - 2, windowWidth, color);
-            windowRefresh(win);
-        }
-
-        delay_ms(1000 / 24 - (getTicks() - tick));
-
-        renderPresent();
-        sharedFpsLimiter.throttle();
-    }
-
-    endTextInput();
-
-    if (rc == 0) {
-        text[textLength] = '\0';
-        strcpy(description, text);
-    }
-
-    return rc;
+    return 0;
 }
 
 // 0x47F48C
@@ -2878,6 +2688,21 @@ static int _DummyFunc(File* stream)
 static int _PrepLoad(File* stream)
 {
     gameReset();
+
+    // Restore after reset and before _SlotMap2Game executes map scripts, so
+    // they see the saved overrides and their changes are not overwritten.
+    char path[COMPAT_MAX_PATH];
+    snprintf(path, sizeof(path), "SAVEGAME\\SLOT%.2d\\sfalldb.sav", _slot_cursor + 1);
+    File* restStream = fileOpen(path, "rb");
+    if (restStream != nullptr) {
+        bool loaded = wmRestOverridesLoad(restStream);
+        fileClose(restStream);
+        if (!loaded) {
+            debugPrint("LOADSAVE (SFALL): ** Error loading rest overrides **\n");
+            return -1;
+        }
+    }
+
     gameMouseSetCursor(MOUSE_CURSOR_WAIT_PLANET);
     gMapHeader.name[0] = '\0';
     gameTimeSetTime(_LSData[_slot_cursor].gameTime);

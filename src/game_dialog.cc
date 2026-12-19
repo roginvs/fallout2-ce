@@ -39,6 +39,7 @@
 #include "proto.h"
 #include "queue.h"
 #include "random.h"
+#include "scheduler.h"
 #include "scripts.h"
 #include "settings.h"
 #include "skill.h"
@@ -1664,8 +1665,6 @@ int gameDialogShowReview()
     gameDialogReviewWindowUpdate(win, reviewStartIndex);
 
     while (true) {
-        sharedFpsLimiter.mark();
-
         int keyCode = inputGetInput();
         if (keyCode == 17 || keyCode == 24 || keyCode == 324) {
             showQuitConfirmationDialog();
@@ -1692,8 +1691,7 @@ int gameDialogShowReview()
             }
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     if (gameDialogReviewWindowFree(&win) == -1) {
@@ -2078,8 +2076,6 @@ int gameDialogProcessUI()
     int pageOffsets[10];
     pageOffsets[0] = 0;
     for (;;) {
-        sharedFpsLimiter.mark();
-
         int keyCode = inputGetInput();
 
         convertMouseWheelToArrowKey(&keyCode);
@@ -2221,8 +2217,7 @@ int gameDialogProcessUI()
             }
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     _gdReenterLevel -= 1;
@@ -2792,22 +2787,32 @@ void _gdSetupFidget(const HeadFrmId& headFrmId, HeadFidget reaction)
 
 static void gameDialogBlitIsoWindowToDisplayBuffer()
 {
-    unsigned char* src = windowGetBuffer(gIsoWindow);
+    ConstBuffer2D src { windowGetBuffer(gIsoWindow), windowGetWidth(gIsoWindow), windowGetHeight(gIsoWindow) };
+    Buffer2D dest { gameDialogDisplayBuffer, GAME_DIALOG_WINDOW_WIDTH, 200 };
+    if (!src || !dest) {
+        return;
+    }
 
-    // Usually rendering functions use `screenGetWidth`/`screenGetHeight` to
-    // determine rendering position. However in this case `windowGetHeight`
-    // is a must because isometric window's height can either include
-    // interface bar or not. Offset is updated accordingly (332 -> 232, the
-    // missing 100 is interface bar height, which is already accounted for
-    // when we're using `windowGetHeight`). `windowGetWidth` is used for
-    // consistency.
-    blitBufferToBuffer(
-        src + ((windowGetHeight(gIsoWindow) - 232) / 2) * windowGetWidth(gIsoWindow) + (windowGetWidth(gIsoWindow) - 388) / 2,
-        388,
-        200,
-        windowGetWidth(gIsoWindow),
-        gameDialogDisplayBuffer,
-        GAME_DIALOG_WINDOW_WIDTH);
+    int captureX = (src.width - 388) / 2;
+    int captureY = (src.height - 232) / 2;
+    if (gGameDialogSpeaker != nullptr
+        && ProtoId(gGameDialogSpeaker).objectType() != OBJ_TYPE_ITEM
+        && gGameDialogSpeaker->elevation == gElevation
+        && tileIsValid(gGameDialogSpeaker->tile)) {
+        // Map boundaries can clamp the camera away from the speaker. Frame the
+        // rendered sprite instead of assuming it is at the isometric window's center.
+        Rect speakerRect;
+        objectGetRect(gGameDialogSpeaker, &speakerRect);
+        // A zero rectangle means the sprite art could not be loaded.
+        if (speakerRect.right > speakerRect.left && speakerRect.bottom > speakerRect.top) {
+            captureX = (speakerRect.left + speakerRect.right + 1 - 388) / 2;
+            captureY = (speakerRect.top + speakerRect.bottom + 1 - 200) / 2;
+            captureX = std::clamp(captureX, 0, std::max(0, src.width - 388));
+            captureY = std::clamp(captureY, 0, std::max(0, src.height - 200));
+        }
+    }
+
+    blitBuffer2D(src, captureX, captureY, 388, 200, dest);
 }
 
 static void gameDialogRenderMapInDisplayBuffer()
@@ -2860,16 +2865,13 @@ void gameDialogWaitForFidgetToComplete()
     debugPrint("Waiting for fidget to complete...\n");
 
     while (artGetFrameCount(gameDialogFidgetFrm) > gameDialogFidgetFrmCurrentFrame) {
-        sharedFpsLimiter.mark();
-
         if (getTicksSince(gameDialogFidgetLastUpdateTimestamp) >= gameDialogFidgetUpdateDelay) {
             gameDialogRenderTalkingHead(gameDialogFidgetFrm, gameDialogFidgetFrmCurrentFrame);
             gameDialogFidgetLastUpdateTimestamp = getTicks();
             gameDialogFidgetFrmCurrentFrame++;
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     gameDialogFidgetFrmCurrentFrame = 0;
@@ -2911,16 +2913,13 @@ void _gdPlayTransition(HeadAnimation anim)
     int frame = 0;
     unsigned int time = 0;
     while (frame < artGetFrameCount(headFrm)) {
-        sharedFpsLimiter.mark();
-
         if (getTicksSince(time) >= delay) {
             gameDialogRenderTalkingHead(headFrm, frame);
             time = getTicks();
             frame++;
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     if (artUnlock(headFrmHandle) == -1) {
@@ -3282,10 +3281,6 @@ void _gdialog_scroll_subwin(int windowIdx, bool scrollUp, const unsigned char* w
         }
 
         for (; strips >= 0; strips--) {
-            if (!instantScrollUp) {
-                sharedFpsLimiter.mark();
-            }
-
             soundContinueAll();
             blitBufferToBuffer(windowFrmData,
                 GAME_DIALOG_WINDOW_WIDTH,
@@ -3300,8 +3295,7 @@ void _gdialog_scroll_subwin(int windowIdx, bool scrollUp, const unsigned char* w
 
             if (!instantScrollUp) {
                 delay_ms(delayMs);
-                renderPresent();
-                sharedFpsLimiter.throttle();
+                scheduler.finishUpdate();
             }
         }
     } else {
@@ -3312,8 +3306,6 @@ void _gdialog_scroll_subwin(int windowIdx, bool scrollUp, const unsigned char* w
 
         int bgRowsRead = 0;
         for (int top = 0; top < windowHeight;) {
-            sharedFpsLimiter.mark();
-
             soundContinueAll();
 
             int curStripHeight = std::min(stripHeight, windowHeight - top);
@@ -3353,8 +3345,7 @@ void _gdialog_scroll_subwin(int windowIdx, bool scrollUp, const unsigned char* w
 
             delay_ms(delayMs);
 
-            renderPresent();
-            sharedFpsLimiter.throttle();
+            scheduler.finishUpdate();
         }
     }
 }
@@ -4076,8 +4067,6 @@ void partyMemberControlWindowHandleEvents()
 
     bool done = false;
     while (!done) {
-        sharedFpsLimiter.mark();
-
         int keyCode = inputGetInput();
         if (keyCode != -1) {
             if (keyCode == KEY_CTRL_Q || keyCode == KEY_CTRL_X || keyCode == KEY_F10) {
@@ -4151,8 +4140,7 @@ void partyMemberControlWindowHandleEvents()
             }
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 }
 
@@ -4324,8 +4312,6 @@ void partyMemberCustomizationWindowHandleEvents()
 {
     bool done = false;
     while (!done) {
-        sharedFpsLimiter.mark();
-
         unsigned int keyCode = inputGetInput();
         if (keyCode != -1) {
             if (keyCode == KEY_CTRL_Q || keyCode == KEY_CTRL_X || keyCode == KEY_F10) {
@@ -4346,8 +4332,7 @@ void partyMemberCustomizationWindowHandleEvents()
             }
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 }
 
@@ -4522,8 +4507,6 @@ int _gdCustomSelect(int option)
     bool done = false;
     unsigned int lastSelectionTimestamp = 0;
     while (!done) {
-        sharedFpsLimiter.mark();
-
         int keyCode = inputGetInput();
         if (keyCode != -1) {
             if (keyCode == KEY_CTRL_Q || keyCode == KEY_CTRL_X || keyCode == KEY_F10) {
@@ -4623,8 +4606,7 @@ int _gdCustomSelect(int option)
             }
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     fontSetCurrent(oldFont);

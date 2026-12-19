@@ -36,6 +36,7 @@
 #include "proto_instance.h"
 #include "queue.h"
 #include "random.h"
+#include "scheduler.h"
 #include "script_sound.h"
 #include "scripts.h"
 #include "settings.h"
@@ -634,11 +635,12 @@ Map mapGetCurrentMap()
 // 0x4826C0
 int mapScroll(int dx, int dy)
 {
-    if (getTicksSince(gIsoWindowScrollTimestamp) < 33) {
+    unsigned int now = getRealTicks();
+    if (getTicksBetween(now, gIsoWindowScrollTimestamp) < 33) {
         return -2;
     }
 
-    gIsoWindowScrollTimestamp = getTicks();
+    gIsoWindowScrollTimestamp = now;
 
     int screenDx = dx * 32;
     int screenDy = dy * 24;
@@ -931,7 +933,10 @@ static int mapLoad(File* stream)
         savedMouseCursorId = MOUSE_CURSOR_ARROW; // reset if it was in view scrolling mode
     }
     gameMouseSetCursor(MOUSE_CURSOR_WAIT_PLANET);
-    fileSetReadProgressHandler(gameMouseRefreshImmediately, 32768);
+    fileSetReadProgressHandler([]() {
+        scheduler.presentIfDue(gameMouseRefresh);
+    },
+        32768);
     tileDisable();
 
     int rc = 0;

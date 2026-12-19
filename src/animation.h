@@ -1,14 +1,15 @@
 #ifndef ANIMATION_H
 #define ANIMATION_H
 
-#include "animation_defs.h"
 #include "art.h"
-#include "art_defs.h"
-#include "combat_defs.h"
-#include "map_defs.h"
+#include "enums.h"
 #include "obj_types.h"
 
 namespace fallout {
+
+// Maximum number of rotations returned by the pathfinder. Non-null output
+// buffers passed to _make_path/pathfinderFindPath must hold this many entries.
+constexpr int kPathfinderMaxPathLength = 800;
 
 // Signature of animation callback accepting 2 parameters.
 typedef int(AnimationCallback)(void* a1, void* a2);

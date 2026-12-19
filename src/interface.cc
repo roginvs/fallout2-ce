@@ -26,6 +26,7 @@
 #include "inventory.h"
 #include "item.h"
 #include "kb.h"
+#include "map.h"
 #include "memory.h"
 #include "mouse.h"
 #include "object.h"
@@ -33,6 +34,7 @@
 #include "proto.h"
 #include "proto_instance.h"
 #include "proto_types.h"
+#include "scheduler.h"
 #include "settings.h"
 #include "skill.h"
 #include "stat.h"
@@ -118,7 +120,7 @@ constexpr int kAmmoBarTop = 26;
 constexpr int kAmmoBarMaxRatio = 70;
 constexpr int kAmmoAlternateMeterWidth = 4;
 constexpr int kAmmoAlternateMeterTopBorder = kAmmoBarTop - 1;
-constexpr int kAmmoAlternateMeterMaxSegmentCount = 12;
+constexpr int kAmmoAlternateMeterMaxSegmentCount = 6;
 constexpr int kAmmoAlternateMeterMaxSingleShotSegmentCount = 6;
 constexpr Color kAmmoAlternateMeterLeftBorderColor = Color(11);
 constexpr Color kAmmoAlternateMeterTopBorderColor = Color(15);
@@ -363,7 +365,7 @@ static FrmImage _redLightFrmImage;
 int gInterfaceBarContentOffset = 0;
 int gInterfaceBarWidth = 800; // will fall back to 640 if screen width is too narrow or asset is absent
 bool gInterfaceBarIsCustom = false;
-static Art* gCustomInterfaceBarBackground = nullptr;
+static FrmImage gCustomInterfaceBarBackground;
 
 static int gInterfaceSidePanelsLeadingWindow = -1;
 static int gInterfaceSidePanelsTrailingWindow = -1;
@@ -1495,7 +1497,6 @@ void interfaceBarEndButtonsShow(bool animated)
         int time = 0;
         int frame = 0;
         while (frame < frameCount) {
-            sharedFpsLimiter.mark();
             tickersExecute();
 
             if (getTicksSince(time) >= delay) {
@@ -1510,8 +1511,7 @@ void interfaceBarEndButtonsShow(bool animated)
             }
             gameMouseRefresh();
 
-            renderPresent();
-            sharedFpsLimiter.throttle();
+            scheduler.finishUpdate();
         }
     } else {
         unsigned char* src = artGetFrameData(art, frameCount - 1);
@@ -1554,7 +1554,6 @@ void interfaceBarEndButtonsHide(bool animated)
         int frame = artGetFrameCount(art);
 
         while (frame != 0) {
-            sharedFpsLimiter.mark();
             tickersExecute();
 
             if (getTicksSince(time) >= delay) {
@@ -1570,8 +1569,7 @@ void interfaceBarEndButtonsHide(bool animated)
             }
             gameMouseRefresh();
 
-            renderPresent();
-            sharedFpsLimiter.throttle();
+            scheduler.finishUpdate();
         }
     } else {
         unsigned char* dest = gInterfaceWindowBuffer + gInterfaceBarWidth * 38 + 580 + gInterfaceBarContentOffset;
@@ -1937,16 +1935,13 @@ static void interfaceBarSwapHandsAnimatePutAwayTakeOutSequence(WeaponAnimation p
     gameMouseSetCursor(MOUSE_CURSOR_WAIT_WATCH);
 
     while (gInterfaceBarSwapHandsInProgress) {
-        sharedFpsLimiter.mark();
-
         if (_game_user_wants_to_quit) {
             break;
         }
 
         inputGetInput();
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     gameMouseSetCursor(MOUSE_CURSOR_NONE);
@@ -2296,9 +2291,9 @@ static void interfaceRenderCounterAnimationStep(unsigned char* src, unsigned cha
         gameMouseRefresh();
     }
 
-    renderPresent();
-    inputBlockForTocks(delayMs);
     windowRefreshRect(gInterfaceBarWindow, numbersRect);
+    scheduler.presentNow();
+    inputBlockForTocks(delayMs);
 }
 
 // Renders animated counters (AP and HP in the interface bar)
@@ -2395,9 +2390,9 @@ static void interfaceRenderCounter(int x, int y, int previousValue, int value, i
                 blitBufferToBuffer(previousValue >= 0 ? plusSrc : minusSrc, 6, 17, 360, signDest, gInterfaceBarWidth);
                 _mouse_info();
                 gameMouseRefresh();
-                renderPresent();
-                inputBlockForTocks(delay);
                 windowRefreshRect(gInterfaceBarWindow, &numbersRect);
+                scheduler.presentNow();
+                inputBlockForTocks(delay);
             }
         }
     }
@@ -2940,13 +2935,13 @@ static void customInterfaceBarInit()
             char path[COMPAT_MAX_PATH];
             snprintf(path, sizeof(path), "art\\intrface\\HR_IFACE_%d.FRM", gInterfaceBarWidth);
 
-            gCustomInterfaceBarBackground = artLoad(path);
+            gCustomInterfaceBarBackground.lock(path);
         } else {
             debugPrint("\nINTRFACE: Custom interface bar width (%d) is greater than screen width (%d). Using default interface bar.\n", gInterfaceBarWidth, screenGetWidth());
         }
     }
 
-    if (gCustomInterfaceBarBackground != nullptr) {
+    if (gCustomInterfaceBarBackground.isLocked()) {
         gInterfaceBarIsCustom = true;
     } else {
         gInterfaceBarContentOffset = 0;
@@ -2957,10 +2952,7 @@ static void customInterfaceBarInit()
 
 static void customInterfaceBarExit()
 {
-    if (gCustomInterfaceBarBackground != nullptr) {
-        internal_free(gCustomInterfaceBarBackground);
-        gCustomInterfaceBarBackground = nullptr;
-    }
+    gCustomInterfaceBarBackground.unlock();
 }
 
 // Inits AP bar offsets based on custom AP bar setting and blits the correct AP graphic into the window buffer. Must be called after main panel FRM art is blitted.
@@ -3010,7 +3002,7 @@ unsigned char* customInterfaceBarGetBackgroundImageData()
         return nullptr;
     }
 
-    return artGetFrameData(gCustomInterfaceBarBackground);
+    return gCustomInterfaceBarBackground.getData();
 }
 
 static void sidePanelsInit()

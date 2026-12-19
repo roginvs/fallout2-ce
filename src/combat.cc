@@ -36,6 +36,7 @@
 #include "proto.h"
 #include "queue.h"
 #include "random.h"
+#include "scheduler.h"
 #include "scripts.h"
 #include "settings.h"
 #include "sfall_callbacks.h"
@@ -48,6 +49,7 @@
 #include "text_font.h"
 #include "tile.h"
 #include "trait.h"
+#include "trait_defs.h"
 #include "window_manager.h"
 
 namespace fallout {
@@ -3249,12 +3251,9 @@ static void combatAttemptEnd()
 void _combat_turn_run()
 {
     while (_combat_turn_running > 0) {
-        sharedFpsLimiter.mark();
-
         _process_bk();
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 }
 
@@ -3264,8 +3263,6 @@ static int _combat_input()
     ScopedGameMode gm(GameMode::kPlayerTurn);
 
     while ((gCombatState & COMBAT_STATE_PLAYER_TURN) != 0) {
-        sharedFpsLimiter.mark();
-
         if ((gCombatState & COMBAT_STATE_EXIT_REQUESTED) != 0) {
             break;
         }
@@ -3307,8 +3304,7 @@ static int _combat_input()
             gameHandleKey(keyCode, true);
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     GameQuitRequest gameQuitRequest = _game_user_wants_to_quit;
@@ -3421,13 +3417,15 @@ static int _combat_turn(Object* obj, bool reloadedDuringCombat)
                 }
 
                 if (_combat_input() == -1) {
-                    gameUiDisable(1);
-                    gameMouseSetCursor(MOUSE_CURSOR_WAIT_WATCH);
-                    obj->data.critter.combat.damageLastTurn = 0;
-                    interfaceBarEndButtonsRenderRedLights();
-                    _combat_outline_off();
-                    interfaceRenderActionPoints(-1, -1);
-                    interfaceRenderArmorClass(true);
+                    if (_combat_end_due_to_load == 0) {
+                        gameUiDisable(1);
+                        gameMouseSetCursor(MOUSE_CURSOR_WAIT_WATCH);
+                        obj->data.critter.combat.damageLastTurn = 0;
+                        interfaceBarEndButtonsRenderRedLights();
+                        _combat_outline_off();
+                        interfaceRenderActionPoints(-1, -1);
+                        interfaceRenderArmorClass(true);
+                    }
                     _combat_free_move = 0;
                     return -1;
                 }
@@ -3530,10 +3528,8 @@ static void queueGorisCombatBeginEndAnimation(Object* critter, CritterFrameId ba
 static void waitForGorisAnimation(Object* critter)
 {
     while (animationIsBusy(critter)) {
-        sharedFpsLimiter.mark();
         _process_bk();
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 }
 
@@ -5874,8 +5870,6 @@ static int calledShotSelectHitLocation(Object* critter, HitLocation* hitLocation
 
     int eventCode;
     while (true) {
-        sharedFpsLimiter.mark();
-
         eventCode = inputGetInput();
 
         if (eventCode == KEY_ESCAPE) {
@@ -5890,8 +5884,7 @@ static int calledShotSelectHitLocation(Object* critter, HitLocation* hitLocation
             break;
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     _gmouse_enable();

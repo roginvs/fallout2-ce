@@ -32,6 +32,7 @@
 #include "object.h"
 #include "party_member.h"
 #include "perk.h"
+#include "pipboy.h"
 #include "proto.h"
 #include "proto_instance.h"
 #include "script_sound.h"
@@ -45,6 +46,7 @@
 #include "sfall_kb_helpers.h"
 #include "sfall_lists.h"
 #include "sfall_metarules.h"
+#include "sfall_perks.h"
 #include "sfall_script_hooks.h"
 #include "skill.h"
 #include "stat.h"
@@ -70,7 +72,11 @@ typedef enum ExplosionMetarule {
 static constexpr int kVersionMajor = 4;
 static constexpr int kVersionMinor = 3;
 static constexpr int kVersionPatch = 4;
-static constexpr int kSfallPathBufferSize = 3200; // matches rotation path size in animation.cc
+
+static void op_set_pipboy_available(Program* program)
+{
+    pipboySetAvailable(programStackPopInteger(program));
+}
 
 static void op_art_exists(Program* program)
 {
@@ -171,6 +177,43 @@ static void op_set_critter_extra_stat(Program* program)
 static void op_set_skill_max(Program* program)
 {
     skillSetMaximum(programStackPopInteger(program));
+}
+
+static void op_set_critter_skill_mod(Program* program)
+{
+    int maximum = programStackPopInteger(program);
+    Object* critter = static_cast<Object*>(programStackPopPointer(program));
+    if (critter == nullptr || ProtoId(critter).objectType() != OBJ_TYPE_CRITTER) {
+        programPrintError("set_critter_skill_mod: expected critter object");
+        return;
+    }
+
+    skillSetCritterMaximum(critter, maximum);
+}
+
+static void op_set_critter_pickpocket_mod(Program* program)
+{
+    int modifier = programStackPopInteger(program);
+    int maximum = programStackPopInteger(program);
+    Object* critter = static_cast<Object*>(programStackPopPointer(program));
+    if (critter == nullptr || ProtoId(critter).objectType() != OBJ_TYPE_CRITTER) {
+        programPrintError("set_critter_pickpocket_mod: expected critter object");
+        return;
+    }
+
+    skillSetCritterPickpocketModifier(critter, maximum, modifier);
+}
+
+static void op_set_base_pickpocket_mod(Program* program)
+{
+    int modifier = programStackPopInteger(program);
+    int maximum = programStackPopInteger(program);
+    skillSetBasePickpocketModifier(maximum, modifier);
+}
+
+static void op_set_pickpocket_max(Program* program)
+{
+    skillSetPickpocketMaximum(programStackPopInteger(program));
 }
 
 // eax_available
@@ -739,7 +782,7 @@ static void op_get_game_mode(Program* program)
 // get_uptime
 static void op_get_uptime(Program* program)
 {
-    programStackPushInteger(program, getTicks());
+    programStackPushInteger(program, getRealTicks());
 }
 
 // set_car_current_town
@@ -1248,6 +1291,16 @@ static void op_get_screen_height(Program* program)
     programStackPushInteger(program, screenGetHeight());
 }
 
+static void op_stop_game(Program* program)
+{
+    isoDisable();
+}
+
+static void op_resume_game(Program* program)
+{
+    isoEnable();
+}
+
 // get_light_level
 static void op_get_light_level(Program* program)
 {
@@ -1323,7 +1376,7 @@ static void op_create_message_window(Program* program)
         COLOR_AMBER,
         nullptr,
         COLOR_AMBER,
-        DIALOG_BOX_LARGE);
+        DialogBoxOptions::Large);
     showing = false;
 
     internal_free(copy);
@@ -1943,10 +1996,7 @@ static void op_make_path(Program* program)
     // sfall only requires an empty destination tile when the source object is a critter.
     int requireEmptyDest = ProtoId(object).objectType() == OBJ_TYPE_CRITTER;
 
-    // XXX: pathfinderFindPath does not accept a destination buffer length. Use the
-    // same capacity as the engine's AnimationSad::rotations storage so this
-    // wrapper is not the limiting factor.  Sfall uses 800 here
-    unsigned char rotations[kSfallPathBufferSize];
+    unsigned char rotations[kPathfinderMaxPathLength];
     int pathLength = pathfinderFindPath(object, object->tile, dest, rotations, requireEmptyDest, get_blocking_func(type));
     ResizeArray(arrayId, pathLength);
     for (int index = 0; index < pathLength; index++) {
@@ -2064,6 +2114,44 @@ static void op_charcode(Program* program)
         programStackPushInteger(program, static_cast<int>(str[0]));
     } else {
         programStackPushInteger(program, 0);
+    }
+}
+
+static void op_set_fake_perk(Program* program)
+{
+    char* desc = programStackPopString(program);
+    int image = programStackPopInteger(program);
+    int level = programStackPopInteger(program);
+    char* name = programStackPopString(program);
+
+    sfallPerksSetFakePerk(name, level, image, desc);
+}
+
+static void op_has_fake_perk(Program* program)
+{
+    ProgramValue value = programStackPopValue(program);
+    if (value.isString()) {
+        programStackPushInteger(program, sfallPerksGetFakePerkRank(value.asString(program)));
+    } else {
+        // Integer extra-perk IDs require the extended Perks.ini subsystem.
+        programStackPushInteger(program, 0);
+    }
+}
+
+static void op_set_selectable_perk(Program* program)
+{
+    const char* description = programStackPopString(program);
+    int image = programStackPopInteger(program);
+    int active = programStackPopInteger(program);
+    const char* name = programStackPopString(program);
+    sfallPerksSetSelectablePerk(name, active, image, description);
+}
+
+static void op_perk_add_mode(Program* program)
+{
+    int mode = programStackPopInteger(program);
+    if (mode != 2) {
+        programPrintError("perk_add_mode: only mode 2 is supported");
     }
 }
 
@@ -2248,6 +2336,10 @@ static void op_set_sfall_return(Program* program)
 
     const auto hookCall = hookOpcodeGetCurrentCall(opcodeName);
     if (hookCall == nullptr) return;
+
+    if (hookCall->hookType() == HOOK_SETGLOBALVAR && !value.isInt()) {
+        return;
+    }
 
     if (hookCall->numScriptReturnValues() >= hookCall->maxReturnValues()) {
         programPrintError("%s: trying to add next return value while only %d is expected", opcodeName, hookCall->maxReturnValues());
@@ -2468,6 +2560,7 @@ void sfallOpcodesInit()
     interpreterRegisterOpcode(0x8247, op_set_perk_freq);
 
     // 0x818b - void set_pipboy_available(int available)
+    interpreterRegisterOpcode(0x818B, op_set_pipboy_available);
 
     // 0x818c - int get_kill_counter(int critterType)
     // 0x818d - void mod_kill_counter(int critterType, int amount)
@@ -2529,6 +2622,7 @@ void sfallOpcodesInit()
     interpreterRegisterOpcode(0x8257, op_arrayexpr);
 
     // 0x81a0 - void set_pickpocket_max(int percentage)
+    interpreterRegisterOpcode(0x81A0, op_set_pickpocket_max);
     // 0x81a1 - void set_hit_chance_max(int percentage)
     // 0x81a2 - void set_skill_max(int value)
     interpreterRegisterOpcode(0x81A2, op_set_skill_max);
@@ -2538,9 +2632,12 @@ void sfallOpcodesInit()
     // 0x81c5 - void set_critter_hit_chance_mod(object, int max, int mod)
     // 0x81c6 - void set_base_hit_chance_mod(int max, int mod)
     // 0x81c7 - void set_critter_skill_mod(object, int max)
+    interpreterRegisterOpcode(0x81C7, op_set_critter_skill_mod);
     // 0x81c8 - void set_base_skill_mod(int max)
     // 0x81c9 - void set_critter_pickpocket_mod(object, int max, int mod)
+    interpreterRegisterOpcode(0x81C9, op_set_critter_pickpocket_mod);
     // 0x81ca - void set_base_pickpocket_mod(int max, int mod)
+    interpreterRegisterOpcode(0x81CA, op_set_base_pickpocket_mod);
 
     // 0x81a3 - int eax_available()
     // NOTE: Deprecated in sfall (EAX is not supported); always returns 0.
@@ -2574,15 +2671,19 @@ void sfallOpcodesInit()
     interpreterRegisterOpcode(0x81B6, op_set_car_current_town);
 
     // 0x81bb - void set_fake_perk(string name, int level, int image, string desc)
+    interpreterRegisterOpcode(0x81BB, op_set_fake_perk);
     // 0x81bc - void set_fake_trait(string name, int active, int image, string desc)
     interpreterRegisterOpcode(0x81BC, op_set_fake_trait);
     // 0x81bd - void set_selectable_perk(string name, int active, int image, string desc)
+    interpreterRegisterOpcode(0x81BD, op_set_selectable_perk);
     // 0x81be - void set_perkbox_title(string title)
     // 0x81bf - void hide_real_perks()
     // 0x81c0 - void show_real_perks()
     // 0x81c1 - int has_fake_perk(string name/int extraPerkID)
+    interpreterRegisterOpcode(0x81C1, op_has_fake_perk);
     // 0x81c2 - int has_fake_trait(string name)
     // 0x81c3 - void perk_add_mode(int type)
+    interpreterRegisterOpcode(0x81C3, op_perk_add_mode);
     // 0x81c4 - void clear_selectable_perks()
     // 0x8225 - void remove_trait(Trait trait)
 
@@ -2742,7 +2843,9 @@ void sfallOpcodesInit()
     interpreterRegisterOpcode(0x8221, op_get_screen_height);
 
     // 0x8222 - void stop_game()
+    interpreterRegisterOpcode(0x8222, op_stop_game);
     // 0x8223 - void resume_game()
+    interpreterRegisterOpcode(0x8223, op_resume_game);
     // 0x8224 - void create_message_window(string message)
     interpreterRegisterOpcode(0x8224, op_create_message_window);
 

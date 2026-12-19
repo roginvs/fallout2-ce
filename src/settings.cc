@@ -265,6 +265,7 @@ void initSettingsRegistry(bool isMapper)
 #undef SECT
 
 #define SECT screen
+    SETTING(max_fps);
     SETTING_P(resolution_x, clamp(640, 7680));
     SETTING_P(resolution_y, clamp(480, 4320));
     SETTING_P(windowed, clamp(WindowMode::Fullscreen, WindowMode::WindowedFullscreen));
@@ -301,6 +302,7 @@ void initSettingsRegistry(bool isMapper)
     SETTING(enable_high_resolution_stencil);
     SETTING(extend_ap_bar);
     SETTING(expand_barter_window);
+    SETTING_P(expand_world_map, clamp(0, 1));
     SETTING_P(inventory_columns, clamp(1, 2));
     SETTING_P(loot_weight_indicator, clamp(0, 3));
     SETTING_P(loot_container_size_indicator_threshold, clamp(0, 100));
@@ -330,6 +332,21 @@ void initSettingsRegistry(bool isMapper)
     SETTING(brightness);
     SETTING(mouse_sensitivity);
     SETTING(running_burning_guy);
+#undef SECT
+
+#define SECT speed
+    SETTING(enabled);
+    SETTING_P(initial_percent, clamp(1, 1000));
+    SETTING_P(preset_0, clamp(1, 1000));
+    SETTING_P(preset_1, clamp(1, 1000));
+    SETTING_P(preset_2, clamp(1, 1000));
+    SETTING_P(preset_3, clamp(1, 1000));
+    SETTING_P(key_0, clamp(0, 255));
+    SETTING_P(key_1, clamp(0, 255));
+    SETTING_P(key_2, clamp(0, 255));
+    SETTING_P(key_3, clamp(0, 255));
+    SETTING_P(modifier_key, clamp(-3, 255));
+    SETTING_P(toggle_key, clamp(0, 255));
 #undef SECT
 
 #define SECT sound

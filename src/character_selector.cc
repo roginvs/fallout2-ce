@@ -27,6 +27,7 @@
 #include "platform_compat.h"
 #include "preferences.h"
 #include "proto.h"
+#include "scheduler.h"
 #include "settings.h"
 #include "skill.h"
 #include "stat.h"
@@ -34,6 +35,7 @@
 #include "svga.h"
 #include "text_font.h"
 #include "trait.h"
+#include "trait_defs.h"
 #include "window_manager.h"
 
 namespace fallout {
@@ -182,8 +184,6 @@ int characterSelectorOpen()
     int rc = 0;
     bool done = false;
     while (!done) {
-        sharedFpsLimiter.mark();
-
         if (_game_user_wants_to_quit != GAME_QUIT_REQUEST_NONE) {
             break;
         }
@@ -259,8 +259,7 @@ int characterSelectorOpen()
             break;
         }
 
-        renderPresent();
-        sharedFpsLimiter.throttle();
+        scheduler.finishUpdate();
     }
 
     if (rc == 2) {
