@@ -205,5 +205,8 @@ function installDebugLogs() {
     });
 }
 
-// No console interception, buffer, or control in release builds.
-if (DEBUG_BUILD) installDebugLogs();
+// Match the other URL overrides: the build type supplies the default.
+const logParams = new URLSearchParams(window.location.search);
+const logsEnabled =
+    (logParams.get("debug_logs") ?? (DEBUG_BUILD ? "1" : "0")) === "1";
+if (logsEnabled) installDebugLogs();

@@ -1,14 +1,14 @@
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
-async function openLogger(page, debug = true) {
+async function openLogger(page, debug = true, query = "") {
     await page.route("**/buildinfo.mjs", (route) =>
         route.fulfill({
             contentType: "text/javascript",
             body: `export const DEBUG_BUILD = ${debug}; export const WEB_COMMIT_HASH = "test-build";`,
         }),
     );
-    await page.goto("/tests/harness.html");
+    await page.goto("/tests/harness.html" + query);
     await page.evaluate(async () => {
         document.body.innerHTML = '<div id="container"></div>';
         window.originalConsoleLog = console.log;
@@ -21,13 +21,35 @@ async function openLogger(page, debug = true) {
     });
 }
 
-test("release has no log control or console interception", async ({ page }) => {
-    await openLogger(page, false);
-    await expect(page.locator("#debug_copy_logs")).toHaveCount(0);
-    expect(
-        await page.evaluate(() => console.log === window.originalConsoleLog),
-    ).toBe(true);
-});
+for (const [debug, query, enabled] of [
+    [false, "", false],
+    [false, "?debug_logs=0", false],
+    [false, "?debug_logs=1", true],
+    [true, "", true],
+    [true, "?debug_logs=0", false],
+    [true, "?debug_logs=1", true],
+]) {
+    test(`log control: debug=${debug}, query=${query || "default"}`, async ({
+        page,
+    }) => {
+        await openLogger(page, debug, query);
+        await expect(page.locator("#debug_copy_logs")).toHaveCount(
+            enabled ? 1 : 0,
+        );
+        expect(
+            await page.evaluate(
+                () => console.log === window.originalConsoleLog,
+            ),
+        ).toBe(!enabled);
+        if (enabled) {
+            await page.evaluate(() => console.info("URL override log probe"));
+            await page.locator("#debug_copy_logs").click();
+            expect(await page.evaluate(() => window.copiedLogs[0])).toContain(
+                "URL override log probe",
+            );
+        }
+    });
+}
 
 test("copy retains console snapshots, errors, timers and the latest engine log", async ({
     page,

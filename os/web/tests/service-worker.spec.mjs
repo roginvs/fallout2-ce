@@ -89,7 +89,7 @@ const cachedFetch = (page, path) =>
 const keys = (page) => page.evaluate(() => caches.keys());
 
 for (const debug of [false, true]) {
-    test(`service worker forwards console messages only in debug (debug=${debug})`, async ({
+    test(`service worker forwards console messages for the page to filter (debug=${debug})`, async ({
         page,
         engine,
     }) => {
@@ -113,27 +113,19 @@ for (const debug of [false, true]) {
                 ),
             )
             .toBe(true);
-        if (debug) {
-            await expect
-                .poll(() =>
-                    page.evaluate(() =>
-                        window.workerMessages.some(
-                            (m) =>
-                                m.type === "debug-log" &&
-                                m.message.includes(
-                                    "Service worker replying with version=",
-                                ),
-                        ),
+        await expect
+            .poll(() =>
+                page.evaluate(() =>
+                    window.workerMessages.some(
+                        (m) =>
+                            m.type === "debug-log" &&
+                            m.message.includes(
+                                "Service worker replying with version=",
+                            ),
                     ),
-                )
-                .toBe(true);
-        } else {
-            expect(
-                await page.evaluate(() =>
-                    window.workerMessages.filter((m) => m.type === "debug-log"),
                 ),
-            ).toEqual([]);
-        }
+            )
+            .toBe(true);
     });
 }
 

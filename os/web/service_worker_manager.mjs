@@ -39,7 +39,7 @@ export function registerServiceWorker() {
                     try {
                         const data = JSON.parse(event.data);
                         if (data.type === "debug-log") {
-                            // Captured by debugLogs.mjs in debug builds.
+                            // Captured by debugLogs.mjs when log collection is enabled.
                             return;
                         } else if (data.type === "version") {
                             console.info(
