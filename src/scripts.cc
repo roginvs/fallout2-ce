@@ -2371,15 +2371,18 @@ static int scriptRead(Script* scr, File* stream)
         }
     }
 
-    if (scr->localVarsCount != 0) {
-        if (scr->localVarsCount < 0
-            || scr->localVarsOffset < 0
+    // localVarsOffset == -1 means not allocated yet (allocated on first access).
+    if (scr->localVarsCount < 0) {
+        gSaveValidator.warn("scripts", "invalid localVars cnt=%d -> 0", scr->localVarsCount);
+        scr->localVarsOffset = -1;
+        scr->localVarsCount = 0;
+    } else if (scr->localVarsCount > 0 && scr->localVarsOffset != -1) {
+        if (scr->localVarsOffset < 0
             || scr->localVarsOffset > gMapLocalVarsLength
             || scr->localVarsCount > gMapLocalVarsLength - scr->localVarsOffset) {
-            gSaveValidator.warn("scripts", "invalid localVars off=%d cnt=%d (max %d) -> 0",
+            gSaveValidator.warn("scripts", "invalid localVars off=%d cnt=%d (max %d) -> -1",
                 scr->localVarsOffset, scr->localVarsCount, gMapLocalVarsLength);
-            scr->localVarsOffset = 0;
-            scr->localVarsCount = 0;
+            scr->localVarsOffset = -1;
         }
     }
 #endif
