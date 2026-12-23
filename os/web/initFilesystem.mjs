@@ -52,7 +52,7 @@ export async function downloadAllGameFiles(folderName, filesVersion) {
         configuration.useGzip,
         (text) => {
             if (text) {
-                setStatusText(text);
+                setStatusText(text, { log: false });
             } else {
                 // Do not update status, just a visual fix
                 // Do not forget to clear status when this function returns
@@ -99,7 +99,7 @@ export async function downloadAllGameFiles(folderName, filesVersion) {
         while (true) {
             const task = filesForWorkers[availableTaskIndex];
             if (!task) {
-                setStatusText(null);
+                setStatusText(null, { log: false });
                 return;
             }
             availableTaskIndex++;
@@ -113,7 +113,7 @@ export async function downloadAllGameFiles(folderName, filesVersion) {
         await fetcher(bigFile.name, bigFile.size, bigFile.sha256hash);
     }
 
-    setStatusText(null);
+    setStatusText(null, { log: false });
 }
 
 /**
@@ -139,7 +139,7 @@ export async function initFilesystem(
         GAME_PATH + folderName + "/",
         getCacheName(folderName, filesVersion),
         configuration.useGzip,
-        setStatusText,
+        (text) => setStatusText(text, { log: false }),
         fileTransformer,
         filesVersion,
     );

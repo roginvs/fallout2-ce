@@ -409,12 +409,6 @@ export const ASYNCFETCHFS = {
          * @returns {number}
          */
         write: function (stream, buffer, offset, length, position) {
-            console.info(
-                `ASYNCFETCHFS write ` +
-                    `${getNodePath(stream.node)} offset=${offset} ` +
-                    `len=${length} pos=${position} ` +
-                    `curSize=${stream.node.contents?.byteLength}`,
-            );
             // console.info(
             //     `ASYNCFETCHFS write`,
             //     stream,
