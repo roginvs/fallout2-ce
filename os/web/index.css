@@ -24,11 +24,16 @@ body {
     /* Size of this canvas will be updated via JS */
 }
 
-#debug_copy_logs {
+#debug_logs_buttons {
     position: fixed;
     top: max(8px, env(safe-area-inset-top));
     right: max(8px, env(safe-area-inset-right));
     z-index: 10000;
+    display: flex;
+    gap: 6px;
+}
+
+#debug_logs_buttons > button {
     padding: 5px 9px;
     border: 1px solid #666;
     border-radius: 4px;
@@ -39,8 +44,8 @@ body {
     cursor: pointer;
 }
 
-#debug_copy_logs:hover,
-#debug_copy_logs:focus-visible {
+#debug_logs_buttons > button:hover,
+#debug_logs_buttons > button:focus-visible {
     opacity: 1;
     border-color: #bbb;
 }
