@@ -146,8 +146,8 @@ http://localhost:8080/?scan-unimplemented=1&window=1&mouse_lock=0#/FalloutOfNeva
 - `?mouse_lock=0` — do not capture the mouse: no browser pointer lock and
   `mouse_lock=0` in the generated `fallout2.cfg` (`mouse_lock=1` captures as
   usual).
-- `?debug_logs=1` — enable log collection and the **Скопировать логи** button
-  in any build, including beta/production (`debug_logs=0` disables both).
+- `?debug_logs=1` — enable log collection and the **Скопировать логи** /
+  **Скачать логи** buttons in any build, including beta/production (`debug_logs=0` disables both).
   Without this parameter, logs are enabled in Debug and disabled in Release
   builds, including beta/production. Place it before the hash, for example:
   `https://fallout-nevada.ru/?debug_logs=1#/FalloutRedwellDemoRus`.

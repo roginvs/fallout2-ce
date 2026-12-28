@@ -134,7 +134,12 @@ test("copy retains console snapshots, errors, timers and the latest engine log",
     expect(log).not.toContain("successful assertion");
     expect(forwarded.some((text) => text.includes("startup"))).toBe(true);
     expect(await page.evaluate(() => window.gameClicks)).toBe(0);
-    await expect(page.locator("#container > #debug_copy_logs")).toBeVisible();
+    await expect(
+        page.locator("#debug_logs_buttons > #debug_copy_logs"),
+    ).toBeVisible();
+    await expect(
+        page.locator("#container > #debug_logs_buttons > #debug_download_logs"),
+    ).toBeVisible();
 });
 
 test("logs can be copied before the engine creates its filesystem", async ({
